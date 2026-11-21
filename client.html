@@ -409,6 +409,29 @@
             animation: hold-fill linear forwards;   /* durée posée en JS = seuil exact */
         }
         @keyframes hold-fill { from { stroke-dashoffset: 157; } to { stroke-dashoffset: 0; } }
+        /* v55 : cercle CENTRAL d'armement — pendant un appui long sur le
+           trackpad, le regard est sur le CONTENU (PC) ou au centre du trackpad,
+           pas sous le doigt : un grand cercle au contour VERT, au milieu de
+           l'écran, se remplit pendant les 750 ms du seuil. Même langage que
+           l'anneau du doigt (remplissage = temps restant avant le basculement). */
+        #press-ring {
+            position: fixed; left: 50%; top: 50%;
+            width: 128px; height: 128px;
+            z-index: 150; pointer-events: none;
+            transform: translate(-50%, -50%);
+        }
+        #press-ring circle {
+            fill: none;
+            stroke: var(--accent);
+            stroke-width: 4;
+            stroke-linecap: round;
+            stroke-dasharray: 377;      /* 2πr, r = 60 */
+            stroke-dashoffset: 377;
+            transform: rotate(-90deg);
+            transform-origin: center;
+            animation: press-fill linear forwards;   /* durée posée en JS = seuil exact */
+        }
+        @keyframes press-fill { from { stroke-dashoffset: 377; } to { stroke-dashoffset: 0; } }
         /* v49 G : toast d'action — confirme QUELLE action est partie, pas
            seulement qu'une action est partie (relâchés longs, réglages) */
         #action-toast {
@@ -981,7 +1004,7 @@
                 <div class="hdr-btn" id="power-btn" role="button" aria-label="Menu Démarrer — appui long : éteindre, redémarrer, veille ; relâché sans glisser : vue des tâches (Win+Tab)" title="Menu Démarrer — appui court, appui long = roue extinction, relâché sans glisser = vue des tâches (Win+Tab)"></div>
                 <div class="hdr-btn" id="tool-btn" role="button" aria-label="Outils — appui court ou relâché long sans glisser : Paramètres Windows (Win+I) ; appui long glissé : sensibilité, défilement, vibrations" title="Paramètres (Win+I) — appui court ou relâché long sans glisser ; roue outils par glisser à l'appui long"></div>
             </div>
-            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v53</span></h1>
+            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v56</span></h1>
         </div>
         <div class="track-area" id="track-area">
             <canvas id="trackpad-canvas"></canvas>
@@ -1001,7 +1024,7 @@
         </div>
         <div class="action-bar">
             <div class="hdr-btn" id="clip-btn" role="button" aria-label="Presse-papiers — appui court : copier ou coller, appui long : couper" title="Copier — appui court, appui long = roue des raccourcis"></div>
-            <div class="hdr-btn" id="media-btn" role="button" aria-label="Lecture/Pause — appui long : barre multimédia persistante" title="Lecture/Pause — appui court, appui long = barre multimédia persistante"></div>
+            <div class="hdr-btn" id="media-btn" role="button" aria-label="Lecture/Pause — appui court : lecture/pause, appui long : roue multimédia, relâcher sur place : barre multimédia persistante" title="Lecture/Pause — appui court, appui long = roue multimédia ; relâcher sur place = barre multimédia persistante"></div>
             <div class="hdr-btn vol-btn" id="vol-btn" role="button" aria-label="Volume — appui court : muet, glisser : ajuster" title="Volume — glisser = ajuster, appui court = muet"></div>
             <div class="hdr-btn" id="kbd-btn" role="button" aria-label="Clavier — appui court : afficher ou masquer, appui long : annuler, rétablir, tout sélectionner" title="Clavier — appui court, appui long = roue édition"></div>
             <div class="media-bar" id="media-bar">   <!-- v50 : Mode Multimédia — visible quand body.media-mode -->
@@ -1156,6 +1179,21 @@ function showHoldRing(x, y, ms) {
 function hideHoldRing() {
           if (holdRingEl) { holdRingEl.remove(); holdRingEl = null; }
 }
+// v55 : cercle CENTRAL d'armement (appui long du trackpad) — même mécanique
+// que l'anneau du doigt (durée posée en JS, un seul à la fois, tout chemin
+// d'annulation le retire) ; l'anneau du doigt reste : il dit « ici », le
+// cercle central dit « quand » — visibles sans bouger le regard du contenu.
+let pressRingEl = null;
+function showPressRing(ms) {
+          hidePressRing();
+          const el = document.createElement('div');
+          el.id = 'press-ring';
+          el.innerHTML = '<svg viewBox="0 0 128 128" width="128" height="128"><circle cx="64" cy="64" r="60"/></svg>';
+          el.querySelector('circle').style.animationDuration = ms + 'ms';
+          document.body.appendChild(el);
+          pressRingEl = el;
+}
+function hidePressRing() { if (pressRingEl) { pressRingEl.remove(); pressRingEl = null; } }
 const ctx = canvas.getContext('2d');
 let lastX = 0, lastY = 0, lastT = 0;
 let moveXSum = 0, moveYSum = 0;
@@ -1180,6 +1218,7 @@ let twoFingerActive = false;   // v39 : des 2 doigts sont posés — le tap 2 do
 let gestureTouches = 0;
 let twoFingerStartTime = 0;
 let twoFingerDist = 0;
+let twoFingerVelY = 0;   // v55 : vitesse verticale lissée (crans/événement) — alimente l'INERTIE au dernier lever
 let scrollDragging = false;
 let scrollAnchorY = 0;
 let scrollImpulse = 0;
@@ -1298,12 +1337,15 @@ function vibrate(ms) {
 //   err    [40, 45, 40] v51 : REFUS/ERREUR — 3 courtes (motif CONFIRM/REJECT d'Android, distinct des 2 du clic droit) : code refusé, déconnecté, aperçu indisponible…
 //   repeat 60 ms        chaque cran d'une répétition : seek ⏪/⏩ (500 ms), borne de volume (300 ms)
 const HAPTIC = {
-  tick:   30,
-  short:  45,
-  strong: 110,
-  dbl:    [50, 60, 50],
-  err:    [40, 45, 40],   // v51 : vocabulaire REJECT (3 courtes) vs CONFIRM (short)
-  repeat: 60,
+  // v55 : ressenti encore trop faible (retour utilisateur après v50/v51) —
+  // toute l'échelle monte de ~35-50 % ; le gain ⚙ ×0.7/×1/×1.5 ne touche
+  // toujours que les PULSES (v52), les pauses gardent ≥ 50 ms (norme Android).
+  tick:   40,             // v55 : 30 → 40
+  short:  65,             // v55 : 45 → 65
+  strong: 150,            // v55 : 110 → 150
+  dbl:    [70, 60, 70],   // v55 : pulses 50 → 70 (pause inchangée)
+  err:    [60, 55, 60],   // v55 : pulses 40 → 60 (pause inchangée)
+  repeat: 80,             // v55 : 60 → 80
 };
 
 function setStatus(msg, ok, isErr) {
@@ -1360,7 +1402,7 @@ function connect() {
           if (document.hidden) return;
           if (ws && ws.readyState <= 1) return; // une seule socket à la fois
           const host = window.location.hostname || 'localhost';
-          const url = 'ws://' + host + ':8765';
+          const url = 'ws://' + host + ':' + (window.WS_PORT || 8765);   // v56 : port WS injecté par le serveur (repli de port srv-v16.0) — 8765 seulement en secours si la page est ouverte hors serveur
           setStatus('Connexion…', false);
           try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
           const sock = ws;   // v44 : identité de la socket — les événements d'une socket REMPLACÉE (remplacement au réveil écran) n'ont plus de sens : l'ancienne n'a pas le droit de déclarer « Déconnecté » par-dessus la nouvelle
@@ -1373,7 +1415,7 @@ function connect() {
               // Appairage automatique : le token est dans le hash de l'URL (#CODE)
               const token = location.hash.slice(1);
               if (/^\d{6}$/.test(token)) {
-                ws.send('join:' + token + ':v53');
+                ws.send('join:' + token + ':v56');
               } else {
                 setStatus('Ouvrez RemotePad via le QR code affiché sur le PC', false);
               }
@@ -1515,9 +1557,12 @@ function pointerMove(dx, dy) {
 canvas.addEventListener('touchstart', (e) => {
           e.preventDefault();
           if (activeAnchor) activeAnchor.forceClose();   // doigt posé sur le trackpad → la roue disparaît
+          stopScrollInertia();   // v55 : un nouveau contact reprend la main sur l'inertie
           gestureTouches = e.touches.length;
           if (e.touches.length === 2) {
             if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+            hideHoldRing(); hidePressRing();   // v55 : le 2ᵉ doigt annule l'armement — et corrige l'anneau qui restait affiché (rempli) pendant tout le scroll 2 doigts
+            twoFingerVelY = 0;   // v55 : nouvelle vitesse, nouvel élan
             // v39 : un drag était en cours (appui long ou tap-tap-glisser) ?
             // Son bouton gauche est relâché CIBLÉ — l'ancien code annulait
             // l'état sans b0;0 et Windows gardait le drag actif jusqu'au
@@ -1562,8 +1607,9 @@ canvas.addEventListener('touchstart', (e) => {
           dragFromTap = false;
           dragTapStarted = false;
           showHoldRing(e.touches[0].clientX, e.touches[0].clientY, LONG_PRESS_MS);   // v49 E : l'anneau se remplit pendant l'armement du clic droit (750 ms) — on voit quand le geste va basculer
+          showPressRing(LONG_PRESS_MS);   // v55 : cercle central — le même compte à rebours, visible au centre de l'écran
           longPressTimer = setTimeout(() => {
-            hideHoldRing();   // v49 E : seuil atteint ou contact déplacé — l'anneau a fini son rôle
+            hideHoldRing(); hidePressRing();   // v49 E + v55 : seuil atteint ou contact déplacé — les anneaux ont fini leur rôle
             if (touchMoved || touchMovedDistance >= 8) return;
             isLongPress = true;
             vibrate(HAPTIC.tick);   // v46 : l'appui long est ARMÉ · v47 — information, pas validation
@@ -1589,12 +1635,13 @@ canvas.addEventListener('touchmove', (e) => {
             twoFingerDist += Math.abs(deltaY) + Math.abs(deltaX);
             const inv = scrollInvert ? -1 : 1;   // inversion éventuelle du sens (roue ⚙)
             if (Math.abs(deltaY) > 3) {
-              const steps = Math.max(-5, Math.min(5, Math.round(deltaY / 6))) * inv;
+              const steps = Math.max(-8, Math.min(8, Math.round(deltaY / 4))) * inv;   // v55 : sensibilité ×~1,5 (diviseur 6→4, plafond ±5→±8) — « le scroll est trop mou » (retour utilisateur)
               if (steps !== 0) ws.send(`s${steps}`);
+              twoFingerVelY = 0.7 * twoFingerVelY + 0.3 * (deltaY / 4) * inv;   // v55 : vitesse lissée pour l'inertie au lever (mêmes unités : crans)
               lastScrollY = midY;
             }
             if (Math.abs(deltaX) > 3) {
-              const steps = Math.max(-5, Math.min(5, Math.round(deltaX / 6))) * inv;
+              const steps = Math.max(-8, Math.min(8, Math.round(deltaX / 4))) * inv;   // v55 : même sensibilité que le vertical
               if (steps !== 0) ws.send(`h${steps}`);
               lastScrollX = midX;
             }
@@ -1612,7 +1659,7 @@ canvas.addEventListener('touchmove', (e) => {
           const dy = p.y - lastY;
           const dist = Math.hypot(dx, dy);
           touchMovedDistance += dist;
-          if (!touchMoved && touchMovedDistance > TAP_MOVE_THRESHOLD) { touchMoved = true; hideHoldRing(); }   // v49 E : le contact devient un glisser — l'anneau d'armement n'a plus de sens
+          if (!touchMoved && touchMovedDistance > TAP_MOVE_THRESHOLD) { touchMoved = true; hideHoldRing(); hidePressRing(); }   // v49 E + v55 : le contact devient un glisser — les anneaux d'armement n'ont plus de sens
           if (isLongPress && touchMovedDistance > 8 && !isDragging) {   // v39 : le gauche s'enfonce ICI, au 1er mouvement (et pas à 750 ms)
             isDragging = true;   // appui long + mouvement = drag
             leftHeld = true;
@@ -1644,7 +1691,7 @@ canvas.addEventListener('touchmove', (e) => {
 canvas.addEventListener('touchend', (e) => {
           e.preventDefault();
           if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-          hideHoldRing();   // v49 E : le contact s'achève — jamais d'anneau orphelin
+          hideHoldRing(); hidePressRing();   // v49 E + v55 : le contact s'achève — jamais d'anneau orphelin
           if (flushTimeout) { clearTimeout(flushTimeout); flushTimeout = null; }
           flushMove();
           const now = performance.now();
@@ -1674,7 +1721,10 @@ canvas.addEventListener('touchend', (e) => {
               let rx = 0, ry = 0;   // v49 D : ripple au point médian du tap 2 doigts
               for (const t of e.changedTouches) { rx += t.clientX; ry += t.clientY; }
               rippleAt(rx / e.changedTouches.length, ry / e.changedTouches.length);
+            } else if (connected && !twoFingerTap && Math.abs(twoFingerVelY) >= 1.5) {
+              startScrollInertia(twoFingerVelY);   // v55 : flick → la page continue, décélère (×0,85/50 ms) — un tap 2 doigts (clic droit) ne déclenche JAMAIS l'inertie
             }
+            twoFingerVelY = 0;   // v55 : la vitesse est consommée — le prochain geste part de zéro
             return;
           }
 
@@ -1837,6 +1887,24 @@ scrollBarH.addEventListener('touchend', () => {
             updateScrollGauge();
           }, 50);
 });
+
+// v55 : INERTIE du défilement 2 doigts — un flick « lance » la page : la
+// vitesse lissée du dernier geste (twoFingerVelY, crans/événement ~60 Hz)
+// se décharge par crans répétés qui décélèrent (×0,85 par tick de 50 ms).
+// Le geste le plus fréquent du trackpad était le seul sans élan — les jauges
+// latérales l'ont, le curseur aussi (élan visuel). Annulée par tout nouveau
+// contact (touchstart) ; une déconnexion l'arrête net (garde !connected).
+let scrollInertiaTimer = null;
+function stopScrollInertia() { if (scrollInertiaTimer) { clearInterval(scrollInertiaTimer); scrollInertiaTimer = null; } }
+function startScrollInertia(vel) {
+          stopScrollInertia();
+          let v = Math.max(-8, Math.min(8, vel * 1.15));
+          scrollInertiaTimer = setInterval(() => {
+            v *= 0.85;
+            if (Math.abs(v) < 1 || !connected) { stopScrollInertia(); return; }
+            ws.send('s' + Math.round(v));
+          }, 50);
+}
 
 function updateScrollGauge() {
           const pct = Math.abs(scrollImpulse);
@@ -2326,15 +2394,13 @@ makeWheelAnchor('clip-btn',
           { corner: 'bl', lblDx: 28 }   // ancre d'ANGLE bas-gauche (v23) : demi arc montant vers le centre — v43 : 1er picto à la verticale, forme miroir de ⚙, libellés en haut à DROITE des pictos
 );
 
-// --- v50 : MODE MULTIMÉDIA — l'appui long sur le bouton média ne fait plus
-// une roue éphémère mais ouvre une BARRE MULTIMÉDIA PERSISTANTE à la place de
-// la barre d'action (demande utilisateur : pendant un film, accéder RAPIDEMENT
-// et PLUSIEURS FOIS aux reculs/avances sans rouvrir la roue à chaque geste).
-// La barre reprend les boutons de l'ancienne roue (⏮ ⏪ ▶⏸ ⏩ ⏭) : le seek se
-// MAINTIENT = répétition toutes les 500 ms (grâce 500 ms, comme la roue v33).
-// Appui court sur ▶⏸ (barre ou bouton) = lecture/pause, comme toujours.
-// Un appui long sur ▶⏸ dans la barre RESTAURE la barre d'action.
-// L'ancre EST play/pause : pas de doublon. Le muet vit sur l'ancre volume. ---
+// --- v54 : ROUE MULTIMÉDIA RESTAURÉE + MODE MULTIMÉDIA — l'appui long ouvre
+// à nouveau la ROUE multimédia (⏮ ⏪ ▶⏸ ⏩ ⏭ : le seek se MAINTIENT = répétition
+// toutes les 500 ms, grâce 500 ms — moteur de roue v33) et le RELÂCHÉ SUR PLACE
+// bascule la barre d'action en barre multimédia persistante (v50 conservé :
+// pendant un film, les reculs/avances restent à portée SANS rouvrir la roue).
+// L'appui court reste lecture/pause. Appui long sur ▶⏸ DANS la barre = retour
+// à la barre d'action. Le muet vit sur l'ancre volume. ---
 let mediaBarOn = localStorage.getItem('mediamode') === '1';   // v50 : le mode persiste d'une session à l'autre
 function setMediaMode(on) {
           mediaBarOn = on;
@@ -2344,39 +2410,18 @@ function setMediaMode(on) {
 }
 if (mediaBarOn) document.body.classList.add('media-mode');   // état appliqué dès le chargement
 
-(function () {
-          // Bouton média de la barre d'action : appui court = lecture/pause,
-          // appui long relâché = entrée en mode multimédia (même sémantique
-          // que les relâchés longs v44 : forte au seuil, courte au relâché).
-          const btn = document.getElementById('media-btn');
-          let t = null, armed = false, sx = 0, sy = 0;
-          const cancel = () => { if (t) clearTimeout(t); t = null; armed = false; hideHoldRing(); };
-          btn.addEventListener('touchstart', (e) => {
-            e.preventDefault(); e.stopPropagation();
-            cancel();
-            sx = e.touches[0].clientX; sy = e.touches[0].clientY;
-            showHoldRing(sx, sy, WHEEL_OPEN_MS);   // v49 E : l'anneau se remplit pendant le seuil — on voit quand le mode va s'armer
-            t = setTimeout(() => { armed = true; hideHoldRing(); vibrate(HAPTIC.strong); }, WHEEL_OPEN_MS);   // seuil franchi = action secondaire engagée
-          }, { passive: false });
-          btn.addEventListener('touchmove', (e) => {
-            if (Math.hypot(e.touches[0].clientX - sx, e.touches[0].clientY - sy) > 15) cancel();   // jitter toléré, un glisser annule
-          }, { passive: true });
-          btn.addEventListener('touchend', (e) => {
-            e.preventDefault(); e.stopPropagation();
-            const was = armed;
-            cancel();
-            if (!connected) return;
-            if (was) {
-              setMediaMode(true);          // relâché long : la barre multimédia remplace la barre d'action
-              vibrate(HAPTIC.short);       // l'action est validée — la FORTE a eu lieu au seuil
-              halo(true);
-            } else {
-              ws.send('p');                // appui court = lecture/pause, comme toujours
-              vibrate(HAPTIC.short);
-              halo(false);
-            }
-          }, { passive: false });
-})();
+makeWheelAnchor('media-btn',
+          () => [
+            { id: 'r',      icon: ICONS.prev,      label: 'Piste précédente' },
+            { id: 'cleft',  icon: ICONS.seekback,  label: 'Reculer — maintenir = répéter', hold: true },
+            { id: 'p',      icon: ICONS.playpause, label: 'Lecture / Pause' },
+            { id: 'cright', icon: ICONS.seekfwd,   label: 'Avancer — maintenir = répéter', hold: true },
+            { id: 'n',      icon: ICONS.next,      label: 'Piste suivante' },
+          ],
+          (id) => { if (connected) ws.send(id); },   // v53 : l'haptique de pick/passages vit dans le moteur de roue
+          () => { if (connected) { ws.send('p'); vibrate(HAPTIC.short); } },   // appui court = lecture/pause, comme toujours (halo léger dans le moteur)
+          {}   // v54 : PAS de corner — ancre CENTRALE du bas : éventail montant plein (35°→145°), comme l'ancienne roue média (v33-v49) ; PAS de longLabel : setMediaMode toast déjà le changement d'état ; relâché sur place = barre multimédia (v50)
+);
 
 (function () {
           // Barre multimédia : ⏮ · ⏪ (maintenir = répété) · ▶⏸ · ⏩ · ⏭.
@@ -2750,7 +2795,7 @@ Appui long + glissez = déplacer un élément.` },
   { t: 'Appui long = niveau de commandes supplémentaire',
     d: `Maintenir un bouton du bas ou le titre ouvre un NIVEAU SUPPLÉMENTAIRE de commandes :
 presse-papiers/clavier → roue de raccourcis (glisser vers une action, relâcher hors de la roue = annuler).
-Média → barre multimédia persistante (accès rapide aux reculs/avances ; appui long sur ▶⏸ pour revenir à la barre d’action).
+Média → roue multimédia (⏮ ⏪ ▶⏸ ⏩ ⏭) ; relâcher sur place = barre multimédia persistante (accès rapide aux reculs/avances ; appui long sur ▶⏸ pour revenir).
 Maintenir ⊞, ⚙ ou la loupe puis relâcher sans glisser = vue des tâches, Paramètres, réglages rapides.
 Maintenir le titre RemotePad puis relâcher = explorateur de fichiers.` },
   { t: 'Défilement et onglets',

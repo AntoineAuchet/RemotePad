@@ -40,7 +40,7 @@ import threading
 import os
 
 CODE = "".join(secrets.choice(string.digits) for _ in range(6))
-SERVER_VERSION = "srv-v15.0"   # v15.0 : multimédia via APPCOMMAND (correctif Lecteur Windows Media) + backends Linux (xdotool) / macOS (osascript, non testé) pour les gestes du client v50
+SERVER_VERSION = "srv-v16.1"   # v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
 import sys   # srv-v15.0 : détection de plateforme
 PLATFORM = sys.platform          # 'win32' / 'linux*' / 'darwin'
 IS_WINDOWS = PLATFORM.startswith("win")
@@ -119,41 +119,188 @@ authorized = set()   # clients authentifiés (pour diffuser le titre de fenêtre
 INJECT_MAGIC = 0x52504144
 
 HOST = "0.0.0.0"
-WS_PORT = 8765
-HTTP_PORT = 8766
+WS_PORT_PREF = 8765
+HTTP_PORT_PREF = 8766
+WS_PORT = WS_PORT_PREF
+HTTP_PORT = HTTP_PORT_PREF
+PORT_HOPS = 10                     # repli : 8765→8774 et 8766→8775 max (srv-v16.0)
+RC_MARKER = "<title>RemotePad"     # signature des pages HTTP de RemotePad (appairage)
 WORKSPACE = os.path.dirname(os.path.abspath(__file__))
 QR_PATH = os.path.join(WORKSPACE, "remotepad_qr.png")
 CLIENT_PATH = os.path.join(WORKSPACE, "client.html")
 
 
-def check_ports_free():
-    """Vérifie AVANT TOUT que les ports sont disponibles (srv-v14.1).
+def _ipv6_ok():
+    """L'IPv6 est-il utilisable sur cette machine ? (évalué une seule fois)"""
+    try:
+        socket.socket(socket.AF_INET6, socket.SOCK_STREAM).close()
+        return True
+    except OSError:
+        return False
 
-    Une instance précédente encore en vie (fenêtre oubliée, relance sans
-    arrêt) donnait un serveur à moitié démarré : le HTTP de la nouvelle
-    instance détournait silencieusement le port 8766 (SO_REUSEADDR sous
-    Windows), la page du téléphone se chargeait donc depuis la NOUVELLE
-    instance… dont le WebSocket mourait au bind (errno 10048), le port
-    8765 restant aux mains de l'ANCIENNE. Résultat : QR affiché, page
-    chargée, appairage impossible — et code d'appairage différent entre
-    le QR et le serveur WS réellement contacté. On vérifie donc ici,
-    avant de générer le QR ou d'ouvrir le navigateur.
+
+IPV6_OK = _ipv6_ok()
+
+
+def _port_bindable(port, host=None, family=socket.AF_INET):
+    """Le bind (host, port) réussit-il ? (socket neuve, sans SO_REUSEADDR :
+    le test échoue si QUICONQUE écoute déjà cette ADRESSE + port.)"""
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            if family == socket.AF_INET6:
+                try:   # port IPv6 indépendant du port IPv4 (comportement Windows)
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                except OSError:
+                    pass
+            s.bind((host or HOST, port))
+            return True
+    except OSError:
+        return False
+
+
+def _http_probe(port):
+    """GET http://127.0.0.1:port — le corps de la page si un serveur HTTP
+    répond, sinon None (port fermé, non-HTTP, ou démarrage en cours)."""
+    try:
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1.5) as r:
+            return r.read(65536).decode("utf-8", "ignore")
+    except Exception:
+        return None
+
+
+def _owner_of_port(port):
+    """(pid, nom) du processus qui écoute sur `port` — netstat + tasklist
+    (Windows uniquement, via les outils fournis par l'OS).
+
+    NB : l'état n'est PAS filtré — selon la langue de Windows la colonne
+    « état » vaut LISTENING (anglais) ou ÉCOUTE (français) ; on se fie à
+    l'adresse locale et au PID. Un éventuel faux positif est sans risque :
+    le kill n'est jamais déclenché sans la confirmation du marqueur.
     """
-    for port in (WS_PORT, HTTP_PORT):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind((HOST, port))
-            except OSError:
-                print(f"[RemotePad] ERREUR : le port {port} est déjà occupé.")
-                print("[RemotePad] Une autre instance de RemotePad tourne encore.")
-                print("[RemotePad] Fermez sa fenêtre, ou lancez stop_remotepad.bat,")
-                print("[RemotePad] ou en ligne de commande :")
-                print("    netstat -ano | findstr :8765")
-                print("    taskkill /PID <numéro_affiché> /F")
-                raise SystemExit(1)
+    if not IS_WINDOWS:
+        return None, "?"
+    try:
+        out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
+                             timeout=10).stdout
+        for line in out.splitlines():
+            cols = line.split()
+            if len(cols) >= 4 and cols[1].endswith(f":{port}") and cols[-1].isdigit():
+                pid = cols[-1]
+                name = "?"
+                try:
+                    tl = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=10).stdout
+                    if tl and "," in tl:
+                        name = tl.split(",")[0].strip('" ')
+                except Exception:
+                    pass
+                return pid, name
+    except Exception:
+        pass
+    return None, "?"
 
 
-check_ports_free()
+def _kill_old_instance(pid):
+    """Arrête une ANCIENNE instance RemotePad — appelée UNIQUEMENT quand son
+    identité est confirmée par la signature de sa page d'appairage."""
+    try:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                       capture_output=True, text=True, timeout=10)
+        time.sleep(1.0)   # laisser l'OS libérer réellement les ports
+    except Exception:
+        pass
+
+
+def resolve_ports():
+    """srv-v16.0 : politique de ports — jamais de kill à l'aveugle.
+
+    Symptôme déclaré : au lancement, le navigateur ouvrait localhost:8766
+    sur un AUTRE projet. Sous Windows, un bind 0.0.0.0 coexiste avec un bind
+    127.0.0.1 du même port, et « localhost » va à l'écoute la plus
+    spécifique : webbrowser.open montrait donc l'autre application.
+    L'ancien correctif (le .bat tuait tout processus présent sur 8765/8766)
+    était brutal : il tuait aussi des applications tierces sans le savoir.
+
+    Désormais :
+      1. ports préférés 8765 (WebSocket) et 8766 (HTTP) ;
+      2. si l'un est pris, on IDENTIFIE l'occupant : si sa page HTTP porte
+         la signature RemotePad, c'est une ancienne instance de NOUS, on
+         l'arrête (évite le « serveur à moitié démarré » de srv-v14.1) ;
+         sinon on NE TOUCHE PAS à l'application tierce ;
+      3. repli automatique sur les ports libres suivants (10 essais),
+         annoncé clairement en console ;
+      4. après démarrage HTTP : auto-vérification — ce qui répond sur
+         localhost:HTTP_PORT DOIT être RemotePad, sinon on refuse d'ouvrir
+         le navigateur (pas de page étrangère présentée à l'utilisateur).
+    """
+    global WS_PORT, HTTP_PORT
+
+    def pick(preferred, busy, avoid=None, extra_ok=None):
+        if not busy:
+            return preferred
+        for cand in range(preferred + 1, preferred + 1 + PORT_HOPS):
+            if cand == avoid or not _port_bindable(cand):
+                continue
+            if extra_ok and not extra_ok(cand):
+                continue
+            print(f"[RemotePad] Repli : le port {preferred} est indisponible → {cand}")
+            return cand
+        print(f"[RemotePad] ERREUR : aucun port libre de {preferred + 1} "
+              f"à {preferred + PORT_HOPS}.")
+        raise SystemExit(1)
+
+    def http_ok(cand):
+        # srv-v16.1 : un port HTTP candidat doit aussi être libre sur [::1]
+        return not IPV6_OK or _port_bindable(cand, host="::1",
+                                             family=socket.AF_INET6)
+
+    def http_conflict():
+        # srv-v16.1 : le port HTTP doit être libre en IPv4 (0.0.0.0) ET sur
+        # [::1] — les navigateurs résolvent « localhost » en ::1 D'ABORD, et
+        # un voisin sur [::1]:8766 suffit à envoyer le navigateur du PC sur
+        # une AUTRE application (symptôme constaté en v16.0 sur le port 8766).
+        if not _port_bindable(HTTP_PORT_PREF):
+            return True
+        if IPV6_OK and not http_ok(HTTP_PORT_PREF):
+            pid, pname = _owner_of_port(HTTP_PORT_PREF)
+            print(f"[RemotePad] Une application écoute aussi sur [::1]:"
+                  f"{HTTP_PORT_PREF} ({pname}, PID {pid}) — « localhost » "
+                  f"irait chez elle ; le serveur va replier sur un autre port.")
+            return True
+        return False
+
+    ws_busy = not _port_bindable(WS_PORT_PREF)
+    http_busy = http_conflict()
+    if ws_busy or http_busy:
+        pid, name = _owner_of_port(HTTP_PORT_PREF)
+        if http_busy:
+            body = _http_probe(HTTP_PORT_PREF)
+            if body and RC_MARKER in body:
+                print(f"[RemotePad] Une ancienne instance RemotePad tourne déjà "
+                      f"(PID {pid}, {name}) — arrêt de celle-ci…")
+                _kill_old_instance(pid)
+                ws_busy = not _port_bindable(WS_PORT_PREF)
+                http_busy = not _port_bindable(HTTP_PORT_PREF)
+                if ws_busy or http_busy:
+                    print("[RemotePad] L'ancienne instance n'a pas pu être arrêtée "
+                          "(accès refusé ?) — repli sur d'autres ports.")
+            else:
+                print(f"[RemotePad] Le port 8766 est occupé par une AUTRE "
+                      f"application : {name} (PID {pid}) — elle ne sera pas touchée.")
+        if ws_busy:
+            wspid, wname = _owner_of_port(WS_PORT_PREF)
+            print(f"[RemotePad] Le port 8765 est occupé : {wname} "
+                  f"(PID {wspid}) — le WebSocket essaiera un autre port.")
+        WS_PORT = pick(WS_PORT_PREF, ws_busy, avoid=HTTP_PORT_PREF)
+        HTTP_PORT = pick(HTTP_PORT_PREF, http_busy, avoid=WS_PORT,
+                         extra_ok=http_ok)
+        if WS_PORT != WS_PORT_PREF or HTTP_PORT != HTTP_PORT_PREF:
+            print(f"[RemotePad] Ports retenus : WebSocket {WS_PORT}, HTTP {HTTP_PORT}.")
+
+
+resolve_ports()
 
 
 def get_lan_ip():
@@ -1067,7 +1214,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/client"):
             with open(CLIENT_PATH, "r", encoding="utf-8") as f:
-                body = f.read().encode("utf-8")
+                html = f.read()
+            # srv-v16.0 : le port WebSocket réel est injecté au vol ; le client
+            # garde 8765 en dur seulement en secours. Rend le repli de port
+            # totalement transparent côté téléphone.
+            if "window.WS_PORT" not in html:
+                html = html.replace(
+                    "</head>",
+                    f"<script>window.WS_PORT = {HTTP_PORT};</script></head>", 1)
+            body = html.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -1087,6 +1242,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")   # v15.1 : page d'accueil jamais servie depuis le cache
         html = f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>RemotePad — Appairage</title>
 <style>
@@ -1116,12 +1272,83 @@ h1 {{ font-weight:600; letter-spacing:-0.03em; font-size:2.2rem; margin-bottom:6
 # srv-v14.6 : ThreadingHTTPServer — l'ancien HTTPServer ne servait qu'UNE
 # requête à la fois : un second appareil (téléphone + tablette) se retrouvait
 # sérialisé derrière le premier, et une connexion figée en bloquait d'autres.
-httpd = ThreadingHTTPServer((HOST, HTTP_PORT), Handler)
-threading.Thread(target=httpd.serve_forever, daemon=True).start()
-print(f"[RemotePad] HTTP démarré sur http://{host_ip}:{HTTP_PORT}/  (QR, /client)")
+# srv-v16.0 : allow_reuse_address = False — sous Windows, SO_REUSEADDR permet
+# à deux processus d'écouter le même port (c'est ce qui laissait une autre
+# application servir localhost:8766 à notre place). On refuse ce scénario.
+class RemotePadHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False   # jamais de port partagé/co-détenu
+
+
+class LocalHTTPServer(RemotePadHTTPServer):
+    """srv-v16.1 : écoute STRICTEMENT locale (127.0.0.1). Sous Windows, une
+    écoute précise gagne contre une écoute 0.0.0.0 : « localhost » /
+    127.0.0.1 arrive toujours chez nous, même si un voisin écoute aussi en
+    0.0.0.0 sur le même port. (SO_REUSEADDR requis pour cohabiter avec
+    notre propre écoute 0.0.0.0 dans le même process.)"""
+    allow_reuse_address = True
+
+
+class LocalV6HTTPServer(RemotePadHTTPServer):
+    """srv-v16.1 : écoute STRICTEMENT locale IPv6 (::1) — les navigateurs
+    résolvent « localhost » en ::1 EN PREMIER sous Windows."""
+    address_family = socket.AF_INET6
+    allow_reuse_address = True
+
+    def server_bind(self):
+        try:   # ::1 seul : ne doit pas empiéter sur l'écoute IPv4
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        except OSError:
+            pass
+        super().server_bind()
+
 
 try:
-    webbrowser.open(f"http://localhost:{HTTP_PORT}/")
+    httpd = RemotePadHTTPServer((HOST, HTTP_PORT), Handler)
+except OSError as e:
+    print(f"[RemotePad] ERREUR : impossible d'ouvrir le port HTTP {HTTP_PORT} ({e}).")
+    print("[RemotePad] Une autre application l'occupe ; fermez-la puis relancez RemotePad.")
+    raise SystemExit(1)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+# srv-v16.1 : écoutes locales auxiliaires — garantissent que http://localhost
+# OU http://127.0.0.1 sur le port retenu tombent toujours sur RemotePad.
+# Best effort : un échec n'est qu'un avertissement (l'écoute principale
+# 0.0.0.0 reste valable et le navigateur s'ouvre sur 127.0.0.1).
+_aux = []
+try:
+    _aux.append(LocalHTTPServer(("127.0.0.1", HTTP_PORT), Handler))
+except OSError as e:
+    print(f"[RemotePad] Avertissement : écoute 127.0.0.1 indisponible ({e}).")
+if IPV6_OK:
+    try:
+        _aux.append(LocalV6HTTPServer(("::1", HTTP_PORT), Handler))
+    except OSError as e:
+        print(f"[RemotePad] Avertissement : écoute ::1 indisponible ({e}).")
+for _s in _aux:
+    threading.Thread(target=_s.serve_forever, daemon=True).start()
+
+print(f"[RemotePad] HTTP démarré sur http://{host_ip}:{HTTP_PORT}/  (QR, /client)")
+
+# srv-v16.0/v16.1 : auto-vérification AVANT d'ouvrir le navigateur — ce qui
+# répond sur 127.0.0.1 doit être RemotePad ; le navigateur s'ouvre sur
+# 127.0.0.1 (JAMAIS « localhost » : résolu en ::1 d'abord → voisin).
+_browser_url = f"http://127.0.0.1:{HTTP_PORT}/"
+_body = _http_probe(HTTP_PORT)
+if not _body or RC_MARKER not in _body:
+    print(f"[RemotePad] ERREUR : {_browser_url} ne sert pas la page RemotePad.")
+    print("[RemotePad] Une autre application occupe probablement le port HTTP.")
+    print(f"[RemotePad] Le téléphone reste connectable via le QR / l'URL : "
+          f"http://{host_ip}:{HTTP_PORT}/client")
+    try:
+        httpd.shutdown()
+        for _s in _aux:
+            _s.shutdown()
+    except Exception:
+        pass
+    raise SystemExit(1)
+
+try:
+    webbrowser.open(_browser_url)
 except Exception:
     pass
 
@@ -1145,6 +1372,17 @@ async def watch_active_window():
 async def main():
     print(f"[RemotePad] Serveur prêt. Code d'appairage : {CODE}")
     asyncio.create_task(watch_active_window())
+    # srv-v16.1 : le WS est servi AUSSI sur ::1 — un client ouvert sur le PC
+    # via http://localhost:… cherche son WebSocket en IPv6 D'ABORD. Best
+    # effort : si le port ou l'IPv6 ne suit pas, l'écoute principale IPv4
+    # (téléphone, QR) reste la voie normale.
+    ws6 = None
+    if IPV6_OK:
+        try:
+            ws6 = await websockets.serve(handler, "::1", WS_PORT)
+            print(f"[RemotePad] WebSocket démarré aussi sur ws://[::1]:{WS_PORT}/")
+        except Exception:
+            ws6 = None
     async with websockets.serve(handler, HOST, WS_PORT) as server:
         print(f"[RemotePad] WebSocket démarré sur ws://{host_ip}:{WS_PORT}/")
         await server.serve_forever()
@@ -1155,3 +1393,9 @@ if __name__ == "__main__":  # srv-v14.5 : indispensable pour importer server.py 
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\n[RemotePad] Arrêt.")
+    except OSError as e:
+        # srv-v16.0 : bind WebSocket refusé (port repris entre-temps ?) —
+        # message clair au lieu d'une traceback brute.
+        print(f"\n[RemotePad] ERREUR réseau : {e}")
+        print(f"[RemotePad] Le port WebSocket {WS_PORT} est peut-être repris ; "
+              f"relancez RemotePad.")

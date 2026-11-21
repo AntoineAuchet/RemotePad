@@ -3,9 +3,9 @@ title RemotePad
 cd /d "%~dp0"
 
 REM ============================================================
-REM RemotePad - lanceur unique - server.py srv-v14.1
+REM RemotePad - lanceur unique - server.py srv-v16.0
 REM Tout en un, un seul fichier pour tout le projet :
-REM   1. Arrete proprement toute instance RemotePad deja lancee
+REM   1. Ports : geres par le serveur lui-meme (repli automatique, jamais de kill a l'aveugle)
 REM   2. Trouve un Python : embarque dans python\ du projet,
 REM      sinon installe sur la machine - sinon le CREE embarque
 REM      automatiquement, une seule fois
@@ -14,17 +14,10 @@ REM   4. Lance le serveur au premier plan
 REM      Fermer cette fenetre = arreter RemotePad. Rien d'autre.
 REM ============================================================
 
-REM --- 1. Arret des instances precedentes - ports 8765 et 8766 ---
-set "FOUND="
-for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8765 :8766" ^| findstr "LISTENING"') do (
-    echo [RemotePad] Arret de l'instance precedente - processus %%p ...
-    taskkill /PID %%p /F >nul 2>nul
-    set "FOUND=1"
-)
-if defined FOUND (
-    echo [RemotePad] Ancienne instance arretee - attente de liberation des ports ...
-    timeout /t 1 >nul
-)
+REM --- 1. La gestion des ports est faite par le serveur (srv-v16.0) ---
+REM Plus aucun kill a l'aveugle ici : le serveur identifie ce qui occupe
+REM 8765/8766, arrete uniquement une ancienne instance RemotePad confirmee,
+REM et bascule sinon automatiquement sur les ports libres suivants.
 
 REM --- 2. Recherche de Python, dans l'ordre :
 REM       embarque du projet, py, python, python3 ---
@@ -107,7 +100,7 @@ echo.
 )
 
 REM --- 4. Lancement du serveur au premier plan ---
-echo [RemotePad] Serveur en cours de lancement - ports 8765 et 8766.
+echo [RemotePad] Serveur en cours de lancement - ports 8765 et 8766 par defaut, sinon les suivants libres.
 echo [RemotePad] Laissez cette fenetre OUVERTE pendant l'utilisation.
 echo [RemotePad] Arreter : fermez cette fenetre, ou Ctrl+C.
 echo.
