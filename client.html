@@ -4,6 +4,11 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>RemotePad — Client</title>
+    <!-- v57 : PWA — manifest + icônes + thème (installeable « Ajouter à
+         l'écran d'accueil » ; plein écran standalone quand Chrome l'autorise) -->
+    <meta name="theme-color" content="#07080c">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <style>
         /* v28 : plus de police distante (audit P3, prérequis PWA) — pile
            système : zéro requête externe, fonctionne hors-ligne. */
@@ -1004,7 +1009,7 @@
                 <div class="hdr-btn" id="power-btn" role="button" aria-label="Menu Démarrer — appui long : éteindre, redémarrer, veille ; relâché sans glisser : vue des tâches (Win+Tab)" title="Menu Démarrer — appui court, appui long = roue extinction, relâché sans glisser = vue des tâches (Win+Tab)"></div>
                 <div class="hdr-btn" id="tool-btn" role="button" aria-label="Outils — appui court ou relâché long sans glisser : Paramètres Windows (Win+I) ; appui long glissé : sensibilité, défilement, vibrations" title="Paramètres (Win+I) — appui court ou relâché long sans glisser ; roue outils par glisser à l'appui long"></div>
             </div>
-            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v56</span></h1>
+            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v58</span></h1>
         </div>
         <div class="track-area" id="track-area">
             <canvas id="trackpad-canvas"></canvas>
@@ -1024,7 +1029,7 @@
         </div>
         <div class="action-bar">
             <div class="hdr-btn" id="clip-btn" role="button" aria-label="Presse-papiers — appui court : copier ou coller, appui long : couper" title="Copier — appui court, appui long = roue des raccourcis"></div>
-            <div class="hdr-btn" id="media-btn" role="button" aria-label="Lecture/Pause — appui court : lecture/pause, appui long : roue multimédia, relâcher sur place : barre multimédia persistante" title="Lecture/Pause — appui court, appui long = roue multimédia ; relâcher sur place = barre multimédia persistante"></div>
+            <div class="hdr-btn" id="media-btn" role="button" aria-label="Lecture/Pause — appui court : lecture/pause, appui long : barre multimédia persistante, appui long + glissement : roue multimédia" title="Lecture/Pause — appui court = lecture/pause ; appui long = barre multimédia persistante ; appui long + glissement = roue multimédia"></div>
             <div class="hdr-btn vol-btn" id="vol-btn" role="button" aria-label="Volume — appui court : muet, glisser : ajuster" title="Volume — glisser = ajuster, appui court = muet"></div>
             <div class="hdr-btn" id="kbd-btn" role="button" aria-label="Clavier — appui court : afficher ou masquer, appui long : annuler, rétablir, tout sélectionner" title="Clavier — appui court, appui long = roue édition"></div>
             <div class="media-bar" id="media-bar">   <!-- v50 : Mode Multimédia — visible quand body.media-mode -->
@@ -1415,7 +1420,7 @@ function connect() {
               // Appairage automatique : le token est dans le hash de l'URL (#CODE)
               const token = location.hash.slice(1);
               if (/^\d{6}$/.test(token)) {
-                ws.send('join:' + token + ':v56');
+                ws.send('join:' + token + ':v58');
               } else {
                 setStatus('Ouvrez RemotePad via le QR code affiché sur le PC', false);
               }
@@ -2394,11 +2399,11 @@ makeWheelAnchor('clip-btn',
           { corner: 'bl', lblDx: 28 }   // ancre d'ANGLE bas-gauche (v23) : demi arc montant vers le centre — v43 : 1er picto à la verticale, forme miroir de ⚙, libellés en haut à DROITE des pictos
 );
 
-// --- v54 : ROUE MULTIMÉDIA RESTAURÉE + MODE MULTIMÉDIA — l'appui long ouvre
-// à nouveau la ROUE multimédia (⏮ ⏪ ▶⏸ ⏩ ⏭ : le seek se MAINTIENT = répétition
-// toutes les 500 ms, grâce 500 ms — moteur de roue v33) et le RELÂCHÉ SUR PLACE
-// bascule la barre d'action en barre multimédia persistante (v50 conservé :
-// pendant un film, les reculs/avances restent à portée SANS rouvrir la roue).
+// --- v54+/v58 : ROUE MULTIMÉDIA + MODE MULTIMÉDIA — v58 : l'appui long PUIS le
+// relâché SUR PLACE basculent la barre d'action en barre multimédia persistante
+// (pendant un film, les reculs/avances restent à portée sans rouvrir la roue) ;
+// l'appui long + GLISSEMENT ouvre la ROUE multimédia (le seek se MAINTIENT =
+// répétition toutes les 500 ms, grâce 500 ms — moteur de roue v33).
 // L'appui court reste lecture/pause. Appui long sur ▶⏸ DANS la barre = retour
 // à la barre d'action. Le muet vit sur l'ancre volume. ---
 let mediaBarOn = localStorage.getItem('mediamode') === '1';   // v50 : le mode persiste d'une session à l'autre
@@ -2411,16 +2416,30 @@ function setMediaMode(on) {
 if (mediaBarOn) document.body.classList.add('media-mode');   // état appliqué dès le chargement
 
 makeWheelAnchor('media-btn',
+          // v58 : ordre CHRONOLOGIQUE gauche → droite (⏮ ⏪ ▶ ⏩ ⏭) — l'éventail
+          // central part à 35° (côté DROIT de l'écran) : l'ancien ordre du tableau
+          // INVERSAIT la lecture (⏭ ⏩ ▶ ⏪ ⏮). Le tableau est écrit dans le sens
+          // inverse du rendu : le 1ᵉʳ item (« Piste suivante ») est posé le plus à
+          // DROITE du demi-arc. Libellés seek sur DEUX lignes (\n explicite,
+          // white-space: pre-line) — sur une seule ligne ils se chevauchaient
+          // entre voisins et se masquaient.
           () => [
-            { id: 'r',      icon: ICONS.prev,      label: 'Piste précédente' },
-            { id: 'cleft',  icon: ICONS.seekback,  label: 'Reculer — maintenir = répéter', hold: true },
-            { id: 'p',      icon: ICONS.playpause, label: 'Lecture / Pause' },
-            { id: 'cright', icon: ICONS.seekfwd,   label: 'Avancer — maintenir = répéter', hold: true },
             { id: 'n',      icon: ICONS.next,      label: 'Piste suivante' },
+            { id: 'cright', icon: ICONS.seekfwd,   label: 'Avancer\nmaintenir = répéter', hold: true },
+            { id: 'p',      icon: ICONS.playpause, label: 'Lecture / Pause' },
+            { id: 'cleft',  icon: ICONS.seekback,  label: 'Reculer\nmaintenir = répéter', hold: true },
+            { id: 'r',      icon: ICONS.prev,      label: 'Piste précédente' },
           ],
           (id) => { if (connected) ws.send(id); },   // v53 : l'haptique de pick/passages vit dans le moteur de roue
           () => { if (connected) { ws.send('p'); vibrate(HAPTIC.short); } },   // appui court = lecture/pause, comme toujours (halo léger dans le moteur)
-          {}   // v54 : PAS de corner — ancre CENTRALE du bas : éventail montant plein (35°→145°), comme l'ancienne roue média (v33-v49) ; PAS de longLabel : setMediaMode toast déjà le changement d'état ; relâché sur place = barre multimédia (v50)
+          {   // PAS de corner — ancre CENTRALE du bas : éventail montant plein (35°→145°)
+            // v58 : relâché SUR PLACE après ouverture de la roue = bascule la barre
+            // multimédia persistante (onLongRelease) — le câblage avait été PERDU à
+            // la restauration v54 : l'appui long ouvrait la roue puis le relâchement
+            // sans glisser n'exécutait RIEN, la barre ne s'ouvrait plus. Toast inclus
+            // dans setMediaMode → PAS de longLabel.
+            onLongRelease: () => setMediaMode(!mediaBarOn)
+          }
 );
 
 (function () {
@@ -2795,7 +2814,7 @@ Appui long + glissez = déplacer un élément.` },
   { t: 'Appui long = niveau de commandes supplémentaire',
     d: `Maintenir un bouton du bas ou le titre ouvre un NIVEAU SUPPLÉMENTAIRE de commandes :
 presse-papiers/clavier → roue de raccourcis (glisser vers une action, relâcher hors de la roue = annuler).
-Média → roue multimédia (⏮ ⏪ ▶⏸ ⏩ ⏭) ; relâcher sur place = barre multimédia persistante (accès rapide aux reculs/avances ; appui long sur ▶⏸ pour revenir).
+Média → appui long puis relâcher sur place = barre multimédia persistante (accès rapide aux reculs/avances ; appui long sur ▶⏸ pour revenir) ; appui long + glissement = roue multimédia (⏮ ⏪ ▶⏸ ⏩ ⏭).
 Maintenir ⊞, ⚙ ou la loupe puis relâcher sans glisser = vue des tâches, Paramètres, réglages rapides.
 Maintenir le titre RemotePad puis relâcher = explorateur de fichiers.` },
   { t: 'Défilement et onglets',
@@ -2871,6 +2890,14 @@ document.getElementById('access-btn').innerHTML = ICONS.access;
 applyAccessMode();
 document.body.classList.toggle('lefty', lefty);   // v34 : mode gaucher persistant, appliqué au chargement
 setClipAnchor(false);
+
+// v57 : PWA — service worker (icônes + manifest en cache, chargement instantané).
+// Registrable UNIQUEMENT en contexte sûr (HTTPS ou localhost) : sur
+// http://IP-LAN, Chrome refuse les service workers — on ignore sans bruit,
+// les fichiers restent servis normalement par le serveur HTTP.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
     </script>
 </body>
 </html>

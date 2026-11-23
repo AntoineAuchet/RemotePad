@@ -40,7 +40,7 @@ import threading
 import os
 
 CODE = "".join(secrets.choice(string.digits) for _ in range(6))
-SERVER_VERSION = "srv-v16.1"   # v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
+SERVER_VERSION = "srv-v17.0"   # v17.0 : PWA — routes /manifest.webmanifest, /sw.js, /icon.svg, /icon-maskable.svg (accessibles AUSSI depuis le LAN : le téléphone en a besoin, hors du bloc is_local) ; /client reste no-store. v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
 import sys   # srv-v15.0 : détection de plateforme
 PLATFORM = sys.platform          # 'win32' / 'linux*' / 'darwin'
 IS_WINDOWS = PLATFORM.startswith("win")
@@ -128,6 +128,15 @@ RC_MARKER = "<title>RemotePad"     # signature des pages HTTP de RemotePad (appa
 WORKSPACE = os.path.dirname(os.path.abspath(__file__))
 QR_PATH = os.path.join(WORKSPACE, "remotepad_qr.png")
 CLIENT_PATH = os.path.join(WORKSPACE, "client.html")
+
+# srv-v17.0 : fichiers PWA servis depuis WORKSPACE (même dossier que server.py).
+# Format : chemin URL -> (type MIME, nom de fichier dans WORKSPACE).
+PWA_FILES = {
+    "/manifest.webmanifest": ("application/manifest+json", "manifest.webmanifest"),
+    "/sw.js": ("text/javascript; charset=utf-8", "sw.js"),
+    "/icon.svg": ("image/svg+xml", "icon.svg"),
+    "/icon-maskable.svg": ("image/svg+xml", "icon-maskable.svg"),
+}
 
 
 def _ipv6_ok():
@@ -1188,6 +1197,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        # srv-v17.0 : fichiers PWA (manifest, icônes, service worker).
+        # Accessibles AUSSI depuis le LAN : Chrome les demande depuis le
+        # téléphone au moment de « Ajouter à l'écran d'accueil ». sw.js est
+        # servi no-cache (les versions se déploient ensemble, jamais depuis
+        # le cache d'un ancien SW) ; icônes cachables 1 h.
+        if path in PWA_FILES:
+            ctype, fname = PWA_FILES[path]
+            fpath = os.path.join(WORKSPACE, fname)
+            if not os.path.isfile(fpath):
+                body = b"404"
+                self.send_response(404)
+                self.send_header("Content-type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            with open(fpath, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-type", ctype)
+            if path == "/sw.js":
+                self.send_header("Cache-Control", "no-cache")
+            elif path == "/manifest.webmanifest":
+                self.send_header("Cache-Control", "no-cache")
+            else:
+                self.send_header("Cache-Control", "max-age=3600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # Le QR CONTIENT le code d'appairage : page d'accueil et image ne
         # sont servies QUE depuis le PC (localhost). Un appareil du LAN qui
         # ouvre http://IP:8766/ ne voit plus le code — seul /client reste
