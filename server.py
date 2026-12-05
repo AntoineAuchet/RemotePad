@@ -40,7 +40,7 @@ import threading
 import os
 
 CODE = "".join(secrets.choice(string.digits) for _ in range(6))
-SERVER_VERSION = "srv-v17.0"   # v17.0 : PWA — routes /manifest.webmanifest, /sw.js, /icon.svg, /icon-maskable.svg (accessibles AUSSI depuis le LAN : le téléphone en a besoin, hors du bloc is_local) ; /client reste no-store. v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
+SERVER_VERSION = "srv-v17.2"   # v17.2 : volume_mute = VK_VOLUME_MUTE UNIQUEMENT (WM_APPCOMMAND était traité par l'app PUIS le shell → double toggle → le muet se réactivait aussitôt, constaté à 2 appareils). v17.1 : import explicite websockets.exceptions (websockets ≥ 12 paresseux — sinon AttributeError dans le except du handler à CHAQUE déconnexion en pleine session, découvert par les tests unitaires). v17.0 : PWA — routes /manifest.webmanifest, /sw.js, /icon.svg, /icon-maskable.svg (accessibles AUSSI depuis le LAN : le téléphone en a besoin, hors du bloc is_local) ; /client reste no-store. v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
 import sys   # srv-v15.0 : détection de plateforme
 PLATFORM = sys.platform          # 'win32' / 'linux*' / 'darwin'
 IS_WINDOWS = PLATFORM.startswith("win")
@@ -334,6 +334,7 @@ print(f"[RemotePad] URL : {qr_url}")
 print(f"[RemotePad] Code d'appairage : {CODE}")
 
 import websockets
+import websockets.exceptions   # srv-v17.1 : websockets ≥ 12 charge ses modules en paresseux — sans cet import explicite, `except websockets.exceptions.ConnectionClosed` levait lui-même un AttributeError (websockets 17.3 sur le PC : découvert par la suite de tests) au moment où un client se déconnecte en pleine session
 
 # ============================================================
 # srv-v15.0 : MULTI-PLATEFORME. Trois backends d'entrée derrière
@@ -661,7 +662,14 @@ if IS_WINDOWS:
         app_command(APPCOMMAND_VOLUME_DOWN) or key_press(VK_VOLUME_DOWN)
 
     def volume_mute():
-        app_command(APPCOMMAND_VOLUME_MUTE) or key_press(VK_VOLUME_MUTE)
+        # srv-v17.2 : VK UNIQUEMENT — le muet est un réglage GLOBAL du mixeur,
+        # pas une commande d'application. Via WM_APPCOMMAND il pouvait être
+        # traité DEUX FOIS (application au premier plan qui rend la main au
+        # shell, chacun basculant l'état) → le muet « se réactivait » aussitôt,
+        # constaté avec 2 appareils connectés (le navigateur au premier plan
+        # pendant le 2ᵉ scan de QR est le cas type). SendInput est déterministe :
+        # exactement UN toggle, quelle que soit la fenêtre au premier plan.
+        key_press(VK_VOLUME_MUTE)
 
     def power_off():
         subprocess.run(["shutdown", "/s", "/t", "5"], capture_output=True)

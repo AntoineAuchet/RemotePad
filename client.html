@@ -8,7 +8,7 @@
          l'écran d'accueil » ; plein écran standalone quand Chrome l'autorise) -->
     <meta name="theme-color" content="#07080c">
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="icon" href="/icon.svg?v=2" type="image/svg+xml">
     <style>
         /* v28 : plus de police distante (audit P3, prérequis PWA) — pile
            système : zéro requête externe, fonctionne hors-ligne. */
@@ -974,11 +974,34 @@
                 box-shadow: 0 0 0 3px rgba(126,231,135,0.1);
             }
 
+            /* v60 : feedback visuel d'ouverture du clavier — halo vert qui s'estompe
+               autour du cadre de la zone de saisie (le picto ⌨ active son état, le
+               cadre dit OÙ le texte va partir). Le :focus garde son liseré discret. */
+            .kb-field.kb-flash { animation: kb-flash-anim 1.1s ease-out; }
+            @keyframes kb-flash-anim {
+                0%   { box-shadow: 0 0 0 3px rgba(126,231,135,0.55), 0 0 22px rgba(126,231,135,0.55);
+                       border-color: rgba(126,231,135,0.8); }
+                100% { box-shadow: 0 0 0 3px rgba(126,231,135,0), 0 0 22px rgba(126,231,135,0);
+                       border-color: rgba(126,231,135,0.35); }
+            }
+            @media (prefers-reduced-motion: reduce) {   /* v52 : la préférence système prime */
+                .kb-field.kb-flash { animation: none; }
+            }
+
         .kb-row {
             display: flex;
             gap: 8px;
             margin-top: 10px;
         }
+
+        /* v60 : zone DOCKÉE au-dessus du clavier natif — collée bord à bord, la
+           trackpad reste strictement au-dessus (plus de zone morte accessible
+           entre les boutons et le clavier du téléphone). */
+        .keyboard-area.docked {
+            padding: 10px 0 2px;
+            border-radius: 14px 14px 0 0;
+        }
+        .keyboard-area.docked .kb-row { margin-top: 8px; }
 
             .kb-row button {
                 flex: 1;
@@ -1009,7 +1032,7 @@
                 <div class="hdr-btn" id="power-btn" role="button" aria-label="Menu Démarrer — appui long : éteindre, redémarrer, veille ; relâché sans glisser : vue des tâches (Win+Tab)" title="Menu Démarrer — appui court, appui long = roue extinction, relâché sans glisser = vue des tâches (Win+Tab)"></div>
                 <div class="hdr-btn" id="tool-btn" role="button" aria-label="Outils — appui court ou relâché long sans glisser : Paramètres Windows (Win+I) ; appui long glissé : sensibilité, défilement, vibrations" title="Paramètres (Win+I) — appui court ou relâché long sans glisser ; roue outils par glisser à l'appui long"></div>
             </div>
-            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v58</span></h1>
+            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v61</span></h1>
         </div>
         <div class="track-area" id="track-area">
             <canvas id="trackpad-canvas"></canvas>
@@ -1256,21 +1279,50 @@ setTimeout(resizeCanvas, 500);
 // boutons montent PAR-DESSUS l'interface (fixed, fond OPAQUE) — trackpad et
 // barre d'action ne bougent pas, ne se redimensionnent pas, et rien ne
 // transparaît sous « Entrée / ⌫ / Tab / Envoyer ».
+// v60/v61 : Docking AU CLAVIER NATIF + focus automatique + halo d'ouverture.
+// - height exacte du clavier : navigator.virtualKeyboard quand il existe
+//   (overlaysContent = on pilote soi-même l'insert — la hauteur via
+//   env()/boundingRect est LA VALEUR OFFICIELLE du système, alors que
+//   innerHeight − visualViewport.height·offsetTop se trompait dès que la
+//   barre d'URL se déployait : il restait une bande de trackpad Cliquable
+//   entre les boutons et le clavier ~du haut d'une touche) ;
+// - repli : calcul visualViewport (ancien comportement) ;
+// - POLITIQUE v61 : bottom = 0 + padding-bottom = hauteur estimée du clavier
+//   — la zone de saisie + les boutons ne peuvent PLUS être décollés du clavier
+//   par une erreur d'estimation : l'éventuel surplus devient du fond opaque ;
+// - focus() du textarea appelé DANS le geste utilisateur (appui court ⌨) :
+//   le clavier du téléphone est sorti d'office, prêt à taper.
 function adjustToVirtualKeyboard() {
           const vv = window.visualViewport;
-          if (!vv) return;
-          const kbHeight = window.innerHeight - vv.height - vv.offsetTop;
           const kbArea = document.querySelector('.keyboard-area');
+          if (kbArea.classList.contains('hidden')) return;   // repli : rien à coller
+          let kbHeight = 0;
+          if (navigator.virtualKeyboard) {
+            navigator.virtualKeyboard.overlaysContent = true;   // idempotent — nos insets, pas ceux du navigateur
+            kbHeight = navigator.virtualKeyboard.boundingRect.height;
+          }
+          if (kbHeight <= 0 && vv) {
+            kbHeight = window.innerHeight - vv.height - vv.offsetTop;
+          }
           if (kbHeight > 80) {
+            kbArea.classList.add('docked');
+            // v61 : PLUS de calcul de position — la zone est COLLÉE EN BAS
+            // (bottom 0) et l'espace estimé du clavier devient du REMPLISSAGE
+            // opaque (padding-bottom) SOUS les boutons : toute erreur résiduelle
+            // de l'estimation (barre d'URL, barre de gestes Android) se fond
+            // dans le fond de l'app, JAMAIS en bande de trackpad cliquable.
             kbArea.style.position = 'fixed';
-            kbArea.style.bottom = kbHeight + 'px';
+            kbArea.style.bottom = '0';
+            kbArea.style.paddingBottom = (kbHeight + 2) + 'px';
             kbArea.style.left = '14px';
             kbArea.style.right = '14px';
             kbArea.style.zIndex = '50';
             kbArea.style.boxShadow = '0 -8px 18px rgba(0,0,0,0.35)';
-          } else {
+          } else if (kbHeight !== 0) {   // 80 px = clavier pas encore déployé — statu quo flow
+            kbArea.classList.remove('docked');
             kbArea.style.position = '';
             kbArea.style.bottom = '';
+            kbArea.style.paddingBottom = '';
             kbArea.style.left = '';
             kbArea.style.right = '';
             kbArea.style.zIndex = '';
@@ -1280,6 +1332,9 @@ function adjustToVirtualKeyboard() {
 if (window.visualViewport) {
           window.visualViewport.addEventListener('resize', adjustToVirtualKeyboard);
           window.visualViewport.addEventListener('scroll', adjustToVirtualKeyboard);
+}
+if (navigator.virtualKeyboard) {
+          navigator.virtualKeyboard.addEventListener('geometrychange', adjustToVirtualKeyboard);   // v60 : la hauteur officielle de l'insert clavier, à chaque dépliage/repliage
 }
 window.addEventListener('resize', adjustToVirtualKeyboard);
 
@@ -1420,7 +1475,7 @@ function connect() {
               // Appairage automatique : le token est dans le hash de l'URL (#CODE)
               const token = location.hash.slice(1);
               if (/^\d{6}$/.test(token)) {
-                ws.send('join:' + token + ':v58');
+                ws.send('join:' + token + ':v61');
               } else {
                 setStatus('Ouvrez RemotePad via le QR code affiché sur le PC', false);
               }
@@ -1948,9 +2003,24 @@ function sendSpecial(vk) {
 }
 function toggleKeyboard() {
           const area = document.querySelector('.keyboard-area');
+          const opening = area.classList.contains('hidden');
           area.classList.toggle('hidden');
           // état visible sur le picto ⌨ de la barre d'action
           document.getElementById('kbd-btn').classList.toggle('active', !area.classList.contains('hidden'));
+          if (opening) {
+            const input = document.getElementById('text-input');
+            // v60 : appui court = clavier SORTI et PRÊT — le focus est posé DANS le
+            // geste utilisateur (autorisé) : le clavier natif se déploie d'office ;
+            // + halo d'ouverture autour du cadre (direction du texte).
+            input.focus({ preventScroll: true });
+            input.classList.remove('kb-flash');      // réarme le halo si un précédent tournait encore
+            void input.offsetWidth;
+            input.classList.add('kb-flash');
+            adjustToVirtualKeyboard();               // le clavier natif vient de monter — dockage immédiat
+          } else if (navigator.virtualKeyboard) {
+            navigator.virtualKeyboard.overlaysContent = false;   // fermé → le navigateur reprend sa gestion normale
+            document.getElementById('text-input').blur();        // libère le focus : le clavier natif se replie aussi
+          }
 }
 
 // v27 : Entrée/⌫/Tab/Envoyer ne volent plus le focus du champ de saisie.
