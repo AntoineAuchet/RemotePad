@@ -40,7 +40,7 @@ import threading
 import os
 
 CODE = "".join(secrets.choice(string.digits) for _ in range(6))
-SERVER_VERSION = "srv-v17.2"   # v17.2 : volume_mute = VK_VOLUME_MUTE UNIQUEMENT (WM_APPCOMMAND était traité par l'app PUIS le shell → double toggle → le muet se réactivait aussitôt, constaté à 2 appareils). v17.1 : import explicite websockets.exceptions (websockets ≥ 12 paresseux — sinon AttributeError dans le except du handler à CHAQUE déconnexion en pleine session, découvert par les tests unitaires). v17.0 : PWA — routes /manifest.webmanifest, /sw.js, /icon.svg, /icon-maskable.svg (accessibles AUSSI depuis le LAN : le téléphone en a besoin, hors du bloc is_local) ; /client reste no-store. v16.1 : navigateur ouvert sur http://127.0.0.1 (jamais « localhost », résolu en ::1 → application voisine) ; [::1]:8766 occupé = conflit détecté → repli ; écoutes auxiliaires 127.0.0.1 et ::1 ; v16.0 : repli automatique de ports, arrêt UNIQUEMENT d'une ancienne instance RemotePad identifiée (jamais d'appli tierce), auto-vérification avant ouverture du navigateur, fusion v15.1 (no-store)
+SERVER_VERSION = "srv-v17.3"   # v17.3 : correctifs audit (injection WS_PORT, garde _MSS, import sans effets de bord, _owner_of_port LISTENING/PID!=0, SendMessageTimeoutW, garde b0;3 sans UP orphelin) + molette fine 'f'
 import sys   # srv-v15.0 : détection de plateforme
 PLATFORM = sys.platform          # 'win32' / 'linux*' / 'darwin'
 IS_WINDOWS = PLATFORM.startswith("win")
@@ -178,34 +178,48 @@ def _http_probe(port):
         return None
 
 
-def _owner_of_port(port):
-    """(pid, nom) du processus qui écoute sur `port` — netstat + tasklist
-    (Windows uniquement, via les outils fournis par l'OS).
+def _parse_netstat_pid(out, port, ipv6=None):
+    """Extrait le PID d'un socket TCP en écoute sur `port` depuis `netstat -ano`.
 
-    NB : l'état n'est PAS filtré — selon la langue de Windows la colonne
-    « état » vaut LISTENING (anglais) ou ÉCOUTE (français) ; on se fie à
-    l'adresse locale et au PID. Un éventuel faux positif est sans risque :
-    le kill n'est jamais déclenché sans la confirmation du marqueur.
+    Filtre : protocole TCP, port distant `:0` (exclut TIME_WAIT/ESTABLISHED
+    quelle que soit la langue de l'OS), et PID != 0. `ipv6` (True/False/None)
+    permet de cibler spécifiquement IPv6 (`[...]`) ou IPv4.
     """
+    for line in out.splitlines():
+        cols = line.split()
+        if len(cols) < 4 or cols[0].upper() != "TCP":
+            continue
+        local, remote, pid = cols[1], cols[2], cols[-1]
+        if not local.endswith(f":{port}") or not remote.endswith(":0"):
+            continue
+        if not pid.isdigit() or pid == "0":
+            continue
+        is_v6 = local.startswith("[")
+        if ipv6 is not None and is_v6 != ipv6:
+            continue
+        return pid
+    return None
+
+
+def _owner_of_port(port, ipv6=None):
+    """(pid, nom) du processus qui écoute sur `port` — netstat + tasklist."""
     if not IS_WINDOWS:
         return None, "?"
     try:
         out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
                              timeout=10).stdout
-        for line in out.splitlines():
-            cols = line.split()
-            if len(cols) >= 4 and cols[1].endswith(f":{port}") and cols[-1].isdigit():
-                pid = cols[-1]
-                name = "?"
-                try:
-                    tl = subprocess.run(
-                        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                        capture_output=True, text=True, timeout=10).stdout
-                    if tl and "," in tl:
-                        name = tl.split(",")[0].strip('" ')
-                except Exception:
-                    pass
-                return pid, name
+        pid = _parse_netstat_pid(out, port, ipv6=ipv6)
+        if pid:
+            name = "?"
+            try:
+                tl = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                    capture_output=True, text=True, timeout=10).stdout
+                if tl and "," in tl:
+                    name = tl.split(",")[0].strip('" ')
+            except Exception:
+                pass
+            return pid, name
     except Exception:
         pass
     return None, "?"
@@ -273,7 +287,7 @@ def resolve_ports():
         if not _port_bindable(HTTP_PORT_PREF):
             return True
         if IPV6_OK and not http_ok(HTTP_PORT_PREF):
-            pid, pname = _owner_of_port(HTTP_PORT_PREF)
+            pid, pname = _owner_of_port(HTTP_PORT_PREF, ipv6=True)
             print(f"[RemotePad] Une application écoute aussi sur [::1]:"
                   f"{HTTP_PORT_PREF} ({pname}, PID {pid}) — « localhost » "
                   f"irait chez elle ; le serveur va replier sur un autre port.")
@@ -281,35 +295,33 @@ def resolve_ports():
         return False
 
     ws_busy = not _port_bindable(WS_PORT_PREF)
+    http_v4_busy = not _port_bindable(HTTP_PORT_PREF)
     http_busy = http_conflict()
     if ws_busy or http_busy:
-        pid, name = _owner_of_port(HTTP_PORT_PREF)
-        if http_busy:
+        if http_v4_busy:
+            pid, name = _owner_of_port(HTTP_PORT_PREF, ipv6=False)
             body = _http_probe(HTTP_PORT_PREF)
-            if body and RC_MARKER in body:
+            if pid and body and RC_MARKER in body:
                 print(f"[RemotePad] Une ancienne instance RemotePad tourne déjà "
                       f"(PID {pid}, {name}) — arrêt de celle-ci…")
                 _kill_old_instance(pid)
                 ws_busy = not _port_bindable(WS_PORT_PREF)
-                http_busy = not _port_bindable(HTTP_PORT_PREF)
+                http_busy = http_conflict()
                 if ws_busy or http_busy:
                     print("[RemotePad] L'ancienne instance n'a pas pu être arrêtée "
                           "(accès refusé ?) — repli sur d'autres ports.")
             else:
-                print(f"[RemotePad] Le port 8766 est occupé par une AUTRE "
+                print(f"[RemotePad] Le port {HTTP_PORT_PREF} est occupé par une AUTRE "
                       f"application : {name} (PID {pid}) — elle ne sera pas touchée.")
         if ws_busy:
             wspid, wname = _owner_of_port(WS_PORT_PREF)
-            print(f"[RemotePad] Le port 8765 est occupé : {wname} "
+            print(f"[RemotePad] Le port {WS_PORT_PREF} est occupé : {wname} "
                   f"(PID {wspid}) — le WebSocket essaiera un autre port.")
         WS_PORT = pick(WS_PORT_PREF, ws_busy, avoid=HTTP_PORT_PREF)
         HTTP_PORT = pick(HTTP_PORT_PREF, http_busy, avoid=WS_PORT,
                          extra_ok=http_ok)
         if WS_PORT != WS_PORT_PREF or HTTP_PORT != HTTP_PORT_PREF:
             print(f"[RemotePad] Ports retenus : WebSocket {WS_PORT}, HTTP {HTTP_PORT}.")
-
-
-resolve_ports()
 
 
 def get_lan_ip():
@@ -324,14 +336,7 @@ def get_lan_ip():
         s.close()
 
 
-host_ip = get_lan_ip()
-qr_url = f"http://{host_ip}:{HTTP_PORT}/client#{CODE}"
-img = qrcode.make(qr_url)
-img.save(QR_PATH)
-print(f"[RemotePad] QR généré : {QR_PATH}")
-print(f"[RemotePad] Version serveur : {SERVER_VERSION}")
-print(f"[RemotePad] URL : {qr_url}")
-print(f"[RemotePad] Code d'appairage : {CODE}")
+host_ip = "127.0.0.1"
 
 import websockets
 import websockets.exceptions   # srv-v17.1 : websockets ≥ 12 charge ses modules en paresseux — sans cet import explicite, `except websockets.exceptions.ConnectionClosed` levait lui-même un AttributeError (websockets 17.3 sur le PC : découvert par la suite de tests) au moment où un client se déconnecte en pleine session
@@ -445,6 +450,12 @@ if IS_WINDOWS:
     
     def mouse_wheel(delta):
         mi = MOUSEINPUT(0, 0, delta * 120, MOUSEEVENTF_WHEEL, 0, INJECT_MAGIC)
+        _send_input(1, [INPUT(INPUT_MOUSE, _INPUTunion(mi=mi))])
+
+
+    def mouse_wheel_fine(delta):
+        """Molette verticale fine en unités WHEEL_DELTA (120 = 1 cran complet)."""
+        mi = MOUSEINPUT(0, 0, delta, MOUSEEVENTF_WHEEL, 0, INJECT_MAGIC)
         _send_input(1, [INPUT(INPUT_MOUSE, _INPUTunion(mi=mi))])
     
     
@@ -583,16 +594,25 @@ if IS_WINDOWS:
     APPCOMMAND_MEDIA_REWIND = 50
     FAPPCOMMAND_KEY = 2   # périphérique clavier : bits 28-31 du lParam
     
-    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    user32.SendMessageW.restype = wintypes.BOOL   # TRUE si la fenêtre a TRAITÉ la commande (LRESULT n'existe pas dans wintypes)
-    
+    SMTO_ABORTIFHUNG = 0x0002
+    _DWORD_PTR = ctypes.c_size_t
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        wintypes.UINT, wintypes.UINT, POINTER(_DWORD_PTR),
+    ]
+    user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+
     def app_command(cmd):
-        """Commande média shell à la fenêtre au premier plan ; True si traitée."""
+        """Commande média shell à la fenêtre au premier plan (timeout 200 ms) ; True si traitée."""
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return False
         lparam = (FAPPCOMMAND_KEY << 28) | (cmd << 16)
-        return bool(user32.SendMessageW(hwnd, WM_APPCOMMAND, hwnd, lparam))
+        res = _DWORD_PTR(0)
+        ok = user32.SendMessageTimeoutW(
+            hwnd, WM_APPCOMMAND, hwnd, lparam, SMTO_ABORTIFHUNG, 200, ctypes.byref(res)
+        )
+        return bool(ok and res.value)
     
     
     def do_shortcut(sid):
@@ -734,6 +754,16 @@ else:
             for _ in range(min(abs(delta), 10)):
                 _run(["xdotool", "click", "4" if delta > 0 else "5"])
 
+        _wheel_accum = 0
+
+        def mouse_wheel_fine(delta):
+            global _wheel_accum
+            _wheel_accum += delta
+            clicks = int(_wheel_accum / 120)
+            if clicks:
+                _wheel_accum -= clicks * 120
+                mouse_wheel(clicks)
+
         def mouse_wheel_h(delta):
             for _ in range(min(abs(delta), 10)):
                 _run(["xdotool", "click", "7" if delta > 0 else "6"])
@@ -856,6 +886,16 @@ else:
             if _PYA:
                 pyautogui.scroll(delta)
 
+        _wheel_accum = 0
+
+        def mouse_wheel_fine(delta):
+            global _wheel_accum
+            _wheel_accum += delta
+            clicks = int(_wheel_accum / 120)
+            if clicks:
+                _wheel_accum -= clicks * 120
+                mouse_wheel(clicks)
+
         def mouse_wheel_h(delta):
             if _PYA:
                 pyautogui.hscroll(delta)
@@ -947,19 +987,16 @@ try:
     import io
     import mss
     from PIL import Image
+    _MSS = getattr(mss, "MSS", None) or mss.mss
     SCREEN_PREVIEW_OK = True
 except ImportError:
+    _MSS = None
     SCREEN_PREVIEW_OK = False
     print("[RemotePad] Aperçu écran indisponible : pip install mss pillow")
 
 
 CAPTURE_MIN_INTERVAL = 1.0    # secondes entre deux aperçus 'g' (srv-v14.4)
 capture_state = {"last": 0.0}  # dict mutable : pas de mot-clé global dans le handler
-
-# srv-v14.7 : mss ≥ 10 déprécie la fabrique mss.mss (DeprecationWarning à
-# CHAQUE capture — visible dans le terminal) ; MSS est le remplacement
-# officiel. Repli pour les vieilles versions de mss où seule mss.mss existe.
-_MSS = getattr(mss, "MSS", None) or mss.mss
 
 def grab_screen():
     """Capture l'écran principal → JPEG base64 (largeur max 480 px, ~50 Ko).
@@ -1107,6 +1144,8 @@ async def handler(websocket):
                 if len(parts) == 2:
                     try:
                         btn, state = int(parts[0]), int(parts[1])
+                        if btn not in (0, 1, 2) or state not in (0, 1, 2):
+                            continue
                         if btn == 0 and state == 2:
                             mouse_double_click(owner=websocket)
                         elif state == 0:
@@ -1114,8 +1153,8 @@ async def handler(websocket):
                             # orphelin, et jamais le bouton d'une autre
                             # connexion (srv-v14.4 : état par connexion).
                             release_all_buttons(websocket)
-                        else:
-                            mouse_click(btn, down=(state == 1), owner=websocket)
+                        elif state == 1:
+                            mouse_click(btn, down=True, owner=websocket)
                     except ValueError:
                         pass
             elif cmd == "s":
@@ -1123,6 +1162,13 @@ async def handler(websocket):
                     dy = int(message[1:])
                     if dy != 0:
                         mouse_wheel(-dy)  # doigts vers le bas = contenu vers le bas
+                except ValueError:
+                    pass
+            elif cmd == "f":
+                try:
+                    dy = max(-960, min(960, int(message[1:])))
+                    if dy != 0:
+                        mouse_wheel_fine(-dy)  # même convention que 's', en unités WHEEL_DELTA (120 = 1 cran)
                 except ValueError:
                     pass
             elif cmd == "h":
@@ -1199,6 +1245,14 @@ async def handler(websocket):
             await broadcast_device_count()
 
 
+def inject_ws_port(html, ws_port):
+    """Injecte le port WebSocket réel dans le client servi (transparent au repli de port)."""
+    marker = "<script>window.WS_PORT ="
+    if marker not in html and "</head>" in html:
+        return html.replace("</head>", f"{marker} {ws_port};</script></head>", 1)
+    return html
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1262,13 +1316,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/client"):
             with open(CLIENT_PATH, "r", encoding="utf-8") as f:
                 html = f.read()
-            # srv-v16.0 : le port WebSocket réel est injecté au vol ; le client
-            # garde 8765 en dur seulement en secours. Rend le repli de port
-            # totalement transparent côté téléphone.
-            if "window.WS_PORT" not in html:
-                html = html.replace(
-                    "</head>",
-                    f"<script>window.WS_PORT = {HTTP_PORT};</script></head>", 1)
+            html = inject_ws_port(html, WS_PORT)
             body = html.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-type", "text/html; charset=utf-8")
@@ -1349,55 +1397,61 @@ class LocalV6HTTPServer(RemotePadHTTPServer):
         super().server_bind()
 
 
-try:
-    httpd = RemotePadHTTPServer((HOST, HTTP_PORT), Handler)
-except OSError as e:
-    print(f"[RemotePad] ERREUR : impossible d'ouvrir le port HTTP {HTTP_PORT} ({e}).")
-    print("[RemotePad] Une autre application l'occupe ; fermez-la puis relancez RemotePad.")
-    raise SystemExit(1)
-threading.Thread(target=httpd.serve_forever, daemon=True).start()
+def start_runtime():
+    """Résout les ports, génère le QR, démarre l'HTTP et ouvre le navigateur."""
+    global host_ip
+    resolve_ports()
+    host_ip = get_lan_ip()
+    qr_url = f"http://{host_ip}:{HTTP_PORT}/client#{CODE}"
+    img = qrcode.make(qr_url)
+    img.save(QR_PATH)
+    print(f"[RemotePad] QR généré : {QR_PATH}")
+    print(f"[RemotePad] Version serveur : {SERVER_VERSION}")
+    print(f"[RemotePad] URL : {qr_url}")
+    print(f"[RemotePad] Code d'appairage : {CODE}")
 
-# srv-v16.1 : écoutes locales auxiliaires — garantissent que http://localhost
-# OU http://127.0.0.1 sur le port retenu tombent toujours sur RemotePad.
-# Best effort : un échec n'est qu'un avertissement (l'écoute principale
-# 0.0.0.0 reste valable et le navigateur s'ouvre sur 127.0.0.1).
-_aux = []
-try:
-    _aux.append(LocalHTTPServer(("127.0.0.1", HTTP_PORT), Handler))
-except OSError as e:
-    print(f"[RemotePad] Avertissement : écoute 127.0.0.1 indisponible ({e}).")
-if IPV6_OK:
     try:
-        _aux.append(LocalV6HTTPServer(("::1", HTTP_PORT), Handler))
+        httpd = RemotePadHTTPServer((HOST, HTTP_PORT), Handler)
     except OSError as e:
-        print(f"[RemotePad] Avertissement : écoute ::1 indisponible ({e}).")
-for _s in _aux:
-    threading.Thread(target=_s.serve_forever, daemon=True).start()
+        print(f"[RemotePad] ERREUR : impossible d'ouvrir le port HTTP {HTTP_PORT} ({e}).")
+        print("[RemotePad] Une autre application l'occupe ; fermez-la puis relancez RemotePad.")
+        raise SystemExit(1)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-print(f"[RemotePad] HTTP démarré sur http://{host_ip}:{HTTP_PORT}/  (QR, /client)")
-
-# srv-v16.0/v16.1 : auto-vérification AVANT d'ouvrir le navigateur — ce qui
-# répond sur 127.0.0.1 doit être RemotePad ; le navigateur s'ouvre sur
-# 127.0.0.1 (JAMAIS « localhost » : résolu en ::1 d'abord → voisin).
-_browser_url = f"http://127.0.0.1:{HTTP_PORT}/"
-_body = _http_probe(HTTP_PORT)
-if not _body or RC_MARKER not in _body:
-    print(f"[RemotePad] ERREUR : {_browser_url} ne sert pas la page RemotePad.")
-    print("[RemotePad] Une autre application occupe probablement le port HTTP.")
-    print(f"[RemotePad] Le téléphone reste connectable via le QR / l'URL : "
-          f"http://{host_ip}:{HTTP_PORT}/client")
+    _aux = []
     try:
-        httpd.shutdown()
-        for _s in _aux:
-            _s.shutdown()
+        _aux.append(LocalHTTPServer(("127.0.0.1", HTTP_PORT), Handler))
+    except OSError as e:
+        print(f"[RemotePad] Avertissement : écoute 127.0.0.1 indisponible ({e}).")
+    if IPV6_OK:
+        try:
+            _aux.append(LocalV6HTTPServer(("::1", HTTP_PORT), Handler))
+        except OSError as e:
+            print(f"[RemotePad] Avertissement : écoute ::1 indisponible ({e}).")
+    for _s in _aux:
+        threading.Thread(target=_s.serve_forever, daemon=True).start()
+
+    print(f"[RemotePad] HTTP démarré sur http://{host_ip}:{HTTP_PORT}/  (QR, /client)")
+
+    _browser_url = f"http://127.0.0.1:{HTTP_PORT}/"
+    _body = _http_probe(HTTP_PORT)
+    if not _body or RC_MARKER not in _body:
+        print(f"[RemotePad] ERREUR : {_browser_url} ne sert pas la page RemotePad.")
+        print("[RemotePad] Une autre application occupe probablement le port HTTP.")
+        print(f"[RemotePad] Le téléphone reste connectable via le QR / l'URL : "
+              f"http://{host_ip}:{HTTP_PORT}/client")
+        try:
+            httpd.shutdown()
+            for _s in _aux:
+                _s.shutdown()
+        except Exception:
+            pass
+        raise SystemExit(1)
+
+    try:
+        webbrowser.open(_browser_url)
     except Exception:
         pass
-    raise SystemExit(1)
-
-try:
-    webbrowser.open(_browser_url)
-except Exception:
-    pass
 
 
 async def watch_active_window():
@@ -1417,6 +1471,7 @@ async def watch_active_window():
 
 
 async def main():
+    start_runtime()
     print(f"[RemotePad] Serveur prêt. Code d'appairage : {CODE}")
     asyncio.create_task(watch_active_window())
     # srv-v16.1 : le WS est servi AUSSI sur ::1 — un client ouvert sur le PC

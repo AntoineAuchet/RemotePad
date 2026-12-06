@@ -463,26 +463,25 @@
         /* v50 : MODE MULTIMÉDIA — un appui long sur le bouton média remplace la
            barre d'action par une barre multimédia PERSISTANTE : accès rapide et
            répété aux reculs/avances pendant un film, sans réouvrir la roue à
-           chaque fois. Le volume reste accessible ; un appui long sur ▶⏸
-           restore la barre d'action. */
-        #media-bar { display: none; gap: 14px; }
+           chaque fois. Le bouton volume reste regroupé dans la barre d'action
+           (à gauche en droitier, à droite en gaucher via row-reverse) ; un
+           appui long sur ▶⏸ restore la barre d'action. */
+        #media-bar { display: none; gap: min(14px, 2.5vw); }
         body.media-mode #clip-btn,
         body.media-mode #media-btn,
         body.media-mode #kbd-btn { display: none; }
         body.media-mode #media-bar { display: flex; }
-        /* v51 : barre multimédia RESPONSIVE — les 6 éléments (5 boutons + ancre
-           volume) doivent tenir dans la largeur de l'écran sans déborder
-           (retour utilisateur v50). clamp/min bornent chaque bouton à la
-           largeur réelle du viewport ; l'id (#media-bar) prime sur .action-bar. */
-        #media-bar { gap: min(20px, 3vw); }
-        #media-bar .hdr-btn { width: clamp(34px, 11.5vw, 60px); }
-        #media-bar .hdr-btn svg { width: min(28px, 7vw); height: min(28px, 7vw); }
-        body.access #media-bar .hdr-btn { width: clamp(40px, 12.5vw, 68px); }
-        body.access #media-bar .hdr-btn svg { width: min(32px, 8vw); height: min(32px, 8vw); }
-        @media (min-width: 700px) {   /* grandes surfaces : reprend la taille de la barre d'action (v21) */
-            #media-bar { gap: 26px; }
-            #media-bar .hdr-btn { width: 60px; }
-            #media-bar .hdr-btn svg { width: 32px; height: 32px; }
+        body.media-mode .action-bar { gap: min(14px, 2.5vw); }
+        /* v51 : barre multimédia RESPONSIVE — les 6 éléments (ancre volume +
+           5 boutons média) tiennent dans la largeur de l'écran sans déborder. */
+        body.media-mode .action-bar .hdr-btn { width: clamp(34px, 11.5vw, 60px); }
+        body.media-mode .action-bar .hdr-btn svg { width: min(28px, 7vw); height: min(28px, 7vw); }
+        body.media-mode.access .action-bar .hdr-btn { width: clamp(40px, 12.5vw, 68px); }
+        body.media-mode.access .action-bar .hdr-btn svg { width: min(32px, 8vw); height: min(32px, 8vw); }
+        @media (min-width: 700px) {   /* grandes surfaces : reprend la taille de la barre d'action */
+            body.media-mode .action-bar, #media-bar { gap: 26px; }
+            body.media-mode .action-bar .hdr-btn { width: 60px; }
+            body.media-mode .action-bar .hdr-btn svg { width: 32px; height: 32px; }
         }
 
             .track-area.disabled {
@@ -643,6 +642,32 @@
             background: var(--fg-muted);
             opacity: 0.6;
             border-radius: 2px;
+        }
+
+        .fader.vertical {
+            width: 34px;
+            height: 200px;
+            margin-left: 0;
+        }
+
+        .fader.vertical .fader-track {
+            left: 50%;
+            right: auto;
+            top: 16px;
+            bottom: 16px;
+            width: 3px;
+            height: auto;
+            margin-top: 0;
+            margin-left: -1.5px;
+        }
+
+        .fader.vertical .fader-center {
+            left: -4px;
+            top: 50%;
+            width: 11px;
+            height: 2px;
+            margin-left: 0;
+            margin-top: -1px;
         }
 
         .fader-knob {
@@ -1032,7 +1057,7 @@
                 <div class="hdr-btn" id="power-btn" role="button" aria-label="Menu Démarrer — appui long : éteindre, redémarrer, veille ; relâché sans glisser : vue des tâches (Win+Tab)" title="Menu Démarrer — appui court, appui long = roue extinction, relâché sans glisser = vue des tâches (Win+Tab)"></div>
                 <div class="hdr-btn" id="tool-btn" role="button" aria-label="Outils — appui court ou relâché long sans glisser : Paramètres Windows (Win+I) ; appui long glissé : sensibilité, défilement, vibrations" title="Paramètres (Win+I) — appui court ou relâché long sans glisser ; roue outils par glisser à l'appui long"></div>
             </div>
-            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v61</span></h1>
+            <h1 id="app-title" role="button" aria-label="RemotePad — appui long : Explorateur de fichiers (Win+E)" title="Appui long puis relâcher = Explorateur de fichiers (Win+E)">RemotePad<span style="font-size:0.6rem;color:var(--fg-muted);font-weight:400;margin-left:6px;letter-spacing:0;" id="ver">v62</span></h1>
         </div>
         <div class="track-area" id="track-area">
             <canvas id="trackpad-canvas"></canvas>
@@ -1246,15 +1271,16 @@ let twoFingerActive = false;   // v39 : des 2 doigts sont posés — le tap 2 do
 let gestureTouches = 0;
 let twoFingerStartTime = 0;
 let twoFingerDist = 0;
-let twoFingerVelY = 0;   // v55 : vitesse verticale lissée (crans/événement) — alimente l'INERTIE au dernier lever
+let twoFingerVelY = 0;   // v55 : vitesse verticale lissée (unités WHEEL_DELTA/événement) — alimente l'INERTIE au dernier lever
+let twoFingerScrollAccumY = 0;
 let scrollDragging = false;
 let scrollAnchorY = 0;
 let scrollImpulse = 0;
-let scrollLDragging = false;   // barre verticale GAUCHE (miroir de la droite)
-let scrollLAnchorY = 0;
+let scrollDecayTimer = null;
 let scrollHDragging = false;
 let scrollHAnchorX = 0;
 let scrollHImpulse = 0;
+let scrollHDecayTimer = null;
 // Sens du défilement 2 doigts (retour utilisateur) : bascule persistante
 // dans la roue Outils. Naturel par défaut (doigts vers le bas = contenu bas).
 let scrollInvert = localStorage.getItem('scrollinv') === '1';
@@ -1318,7 +1344,7 @@ function adjustToVirtualKeyboard() {
             kbArea.style.right = '14px';
             kbArea.style.zIndex = '50';
             kbArea.style.boxShadow = '0 -8px 18px rgba(0,0,0,0.35)';
-          } else if (kbHeight !== 0) {   // 80 px = clavier pas encore déployé — statu quo flow
+          } else {   // clavier refermé (y compris 0 via bouton Retour Android) → retour au flux normal
             kbArea.classList.remove('docked');
             kbArea.style.position = '';
             kbArea.style.bottom = '';
@@ -1439,6 +1465,9 @@ document.addEventListener('visibilitychange', () => {
           reconnectDelay = 3000;   // v44 : retour de l'utilisateur = on repart de 3 s
           if (connected && ws && ws.readyState === 1) {
             if (hiddenAt && Date.now() - hiddenAt > 10000) {
+              connected = false;
+              stopPing();
+              document.getElementById('track-area').classList.remove('active');
               try { ws.close(); } catch (e) {}   // v44 : veille longue — la ligne commune ci-dessous recrée la socket immédiatement ; la garde « socket périmée » de connect() ignore la fermeture de l'ancienne
             } else {
               requestWakeLock();
@@ -1463,6 +1492,7 @@ function connect() {
           if (ws && ws.readyState <= 1) return; // une seule socket à la fois
           const host = window.location.hostname || 'localhost';
           const url = 'ws://' + host + ':' + (window.WS_PORT || 8765);   // v56 : port WS injecté par le serveur (repli de port srv-v16.0) — 8765 seulement en secours si la page est ouverte hors serveur
+          connected = false;
           setStatus('Connexion…', false);
           try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
           const sock = ws;   // v44 : identité de la socket — les événements d'une socket REMPLACÉE (remplacement au réveil écran) n'ont plus de sens : l'ancienne n'a pas le droit de déclarer « Déconnecté » par-dessus la nouvelle
@@ -1475,7 +1505,7 @@ function connect() {
               // Appairage automatique : le token est dans le hash de l'URL (#CODE)
               const token = location.hash.slice(1);
               if (/^\d{6}$/.test(token)) {
-                ws.send('join:' + token + ':v61');
+                ws.send('join:' + token + ':v62');
               } else {
                 setStatus('Ouvrez RemotePad via le QR code affiché sur le PC', false);
               }
@@ -1623,6 +1653,7 @@ canvas.addEventListener('touchstart', (e) => {
             if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
             hideHoldRing(); hidePressRing();   // v55 : le 2ᵉ doigt annule l'armement — et corrige l'anneau qui restait affiché (rempli) pendant tout le scroll 2 doigts
             twoFingerVelY = 0;   // v55 : nouvelle vitesse, nouvel élan
+            twoFingerScrollAccumY = 0;
             // v39 : un drag était en cours (appui long ou tap-tap-glisser) ?
             // Son bouton gauche est relâché CIBLÉ — l'ancien code annulait
             // l'état sans b0;0 et Windows gardait le drag actif jusqu'au
@@ -1694,10 +1725,17 @@ canvas.addEventListener('touchmove', (e) => {
             const deltaX = midX - lastScrollX;
             twoFingerDist += Math.abs(deltaY) + Math.abs(deltaX);
             const inv = scrollInvert ? -1 : 1;   // inversion éventuelle du sens (roue ⚙)
-            if (Math.abs(deltaY) > 3) {
-              const steps = Math.max(-8, Math.min(8, Math.round(deltaY / 4))) * inv;   // v55 : sensibilité ×~1,5 (diviseur 6→4, plafond ±5→±8) — « le scroll est trop mou » (retour utilisateur)
-              if (steps !== 0) ws.send(`s${steps}`);
-              twoFingerVelY = 0.7 * twoFingerVelY + 0.3 * (deltaY / 4) * inv;   // v55 : vitesse lissée pour l'inertie au lever (mêmes unités : crans)
+            if (Math.abs(deltaY) > 0.25) {
+              // Molette verticale fine : ~24 unités WHEEL_DELTA par px (120 = 1 cran complet)
+              const rawDelta = deltaY * 24 * inv;
+              twoFingerScrollAccumY += rawDelta;
+              const send = Math.trunc(twoFingerScrollAccumY);
+              if (Math.abs(send) >= 6) {
+                const clamped = Math.max(-960, Math.min(960, send));
+                ws.send(`f${clamped}`);
+                twoFingerScrollAccumY -= send;
+              }
+              twoFingerVelY = 0.7 * twoFingerVelY + 0.3 * rawDelta;   // vitesse lissée pour l'inertie (unités WHEEL_DELTA)
               lastScrollY = midY;
             }
             if (Math.abs(deltaX) > 3) {
@@ -1781,10 +1819,11 @@ canvas.addEventListener('touchend', (e) => {
               let rx = 0, ry = 0;   // v49 D : ripple au point médian du tap 2 doigts
               for (const t of e.changedTouches) { rx += t.clientX; ry += t.clientY; }
               rippleAt(rx / e.changedTouches.length, ry / e.changedTouches.length);
-            } else if (connected && !twoFingerTap && Math.abs(twoFingerVelY) >= 1.5) {
-              startScrollInertia(twoFingerVelY);   // v55 : flick → la page continue, décélère (×0,85/50 ms) — un tap 2 doigts (clic droit) ne déclenche JAMAIS l'inertie
+            } else if (connected && !twoFingerTap && Math.abs(twoFingerVelY) >= 35) {
+              startScrollInertia(twoFingerVelY);   // v55 : flick → la page continue, décélère — un tap 2 doigts (clic droit) ne déclenche JAMAIS l'inertie
             }
             twoFingerVelY = 0;   // v55 : la vitesse est consommée — le prochain geste part de zéro
+            twoFingerScrollAccumY = 0;
             return;
           }
 
@@ -1838,7 +1877,7 @@ canvas.addEventListener('touchend', (e) => {
 canvas.addEventListener('touchcancel', (e) => {
           e.preventDefault();
           if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-          hideHoldRing();   // v49 E : contact annulé — jamais d'anneau orphelin
+          hideHoldRing(); hidePressRing();   // contact annulé — jamais d'anneau orphelin
           if (flushTimeout) { clearTimeout(flushTimeout); flushTimeout = null; }
           flushMove();
           isLongPress = false;
@@ -1850,6 +1889,9 @@ canvas.addEventListener('touchcancel', (e) => {
           gestureTouches = 0;
           twoFingerActive = false;   // v39 : la phase 2 doigts s'arrête net
           twoFingerDist = 0;
+          twoFingerVelY = 0;
+          twoFingerScrollAccumY = 0;
+          stopScrollInertia();
           if (leftHeld && connected) ws.send('b0;0');   // v39 : relâchement ciblé du gauche s'il est maintenu
           leftHeld = false;
 }, { passive: false });
@@ -1863,65 +1905,59 @@ const scrollThumbL = document.getElementById('scroll-thumb-l');
 const scrollBarH = document.getElementById('scroll-bar-h');
 const scrollThumbH = document.getElementById('scroll-thumb-h');
 
-// Barre verticale GAUCHE : miroir exact de la droite (même jauge partagée).
-scrollBarL.addEventListener('touchstart', (e) => {
-          e.preventDefault();
-          scrollLDragging = true;
-          scrollLAnchorY = e.touches[0].clientY;
-          scrollImpulse = 0;
-          updateScrollGauge();
-}, { passive: false });
-scrollBarL.addEventListener('touchmove', (e) => {
-          e.preventDefault();
-          if (!scrollLDragging) return;
-          const y = e.touches[0].clientY;
-          const dy = y - scrollLAnchorY;
-          scrollImpulse = Math.max(-100, Math.min(100, scrollImpulse + dy * 3));
-          updateScrollGauge();
-          if (Math.abs(dy) > 5 && connected) {
-            ws.send(`s${dy > 0 ? 2 : -2}`);
-            scrollLAnchorY = y;
-          }
-}, { passive: false });
-scrollBarL.addEventListener('touchend', () => {
-          scrollLDragging = false;
-          const decay = setInterval(() => {
-            scrollImpulse *= 0.85;
-            if (Math.abs(scrollImpulse) < 2) { scrollImpulse = 0; clearInterval(decay); }
+// Barres verticales (droite et gauche en miroir) : défilement fin (12 unités WHEEL_DELTA / px)
+function bindVerticalScrollBar(barEl) {
+          let barAccumY = 0;
+          const finish = () => {
+            if (!scrollDragging) return;
+            scrollDragging = false;
+            barAccumY = 0;
+            if (scrollDecayTimer) clearInterval(scrollDecayTimer);
+            scrollDecayTimer = setInterval(() => {
+              scrollImpulse *= 0.85;
+              if (Math.abs(scrollImpulse) < 2) {
+                scrollImpulse = 0;
+                clearInterval(scrollDecayTimer);
+                scrollDecayTimer = null;
+              }
+              updateScrollGauge();
+            }, 50);
+          };
+          barEl.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (scrollDecayTimer) { clearInterval(scrollDecayTimer); scrollDecayTimer = null; }
+            scrollDragging = true;
+            scrollAnchorY = e.touches[0].clientY;
+            barAccumY = 0;
+            scrollImpulse = 0;
             updateScrollGauge();
-          }, 50);
-});
-
-scrollBar.addEventListener('touchstart', (e) => {
-          e.preventDefault();
-          scrollDragging = true;
-          scrollAnchorY = e.touches[0].clientY;
-          scrollImpulse = 0;
-          updateScrollGauge();
-}, { passive: false });
-scrollBar.addEventListener('touchmove', (e) => {
-          e.preventDefault();
-          if (!scrollDragging) return;
-          const y = e.touches[0].clientY;
-          const dy = y - scrollAnchorY;
-          scrollImpulse = Math.max(-100, Math.min(100, scrollImpulse + dy * 3));
-          updateScrollGauge();
-          if (Math.abs(dy) > 5 && connected) {
-            ws.send(`s${dy > 0 ? 2 : -2}`);
+          }, { passive: false });
+          barEl.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            if (!scrollDragging) return;
+            const y = e.touches[0].clientY;
+            const dy = y - scrollAnchorY;
             scrollAnchorY = y;
-          }
-}, { passive: false });
-scrollBar.addEventListener('touchend', () => {
-          scrollDragging = false;
-          const decay = setInterval(() => {
-            scrollImpulse *= 0.85;
-            if (Math.abs(scrollImpulse) < 2) { scrollImpulse = 0; clearInterval(decay); }
+            scrollImpulse = Math.max(-100, Math.min(100, scrollImpulse + dy * 3));
             updateScrollGauge();
-          }, 50);
-});
+            if (!connected) return;
+            barAccumY += dy * 12;   // 10 px = 120 (1 cran), envoyé en micro-pas dès 6 unités
+            const send = Math.trunc(barAccumY);
+            if (Math.abs(send) >= 6) {
+              const clamped = Math.max(-960, Math.min(960, send));
+              ws.send(`f${clamped}`);
+              barAccumY -= send;
+            }
+          }, { passive: false });
+          barEl.addEventListener('touchend', finish);
+          barEl.addEventListener('touchcancel', finish);
+}
+bindVerticalScrollBar(scrollBarL);
+bindVerticalScrollBar(scrollBar);
 
 scrollBarH.addEventListener('touchstart', (e) => {
           e.preventDefault();
+          if (scrollHDecayTimer) { clearInterval(scrollHDecayTimer); scrollHDecayTimer = null; }
           scrollHDragging = true;
           scrollHAnchorX = e.touches[0].clientX;
           scrollHImpulse = 0;
@@ -1939,31 +1975,37 @@ scrollBarH.addEventListener('touchmove', (e) => {
             scrollHAnchorX = x;
           }
 }, { passive: false });
-scrollBarH.addEventListener('touchend', () => {
+const finishScrollH = () => {
+          if (!scrollHDragging) return;
           scrollHDragging = false;
-          const decay = setInterval(() => {
+          if (scrollHDecayTimer) clearInterval(scrollHDecayTimer);
+          scrollHDecayTimer = setInterval(() => {
             scrollHImpulse *= 0.85;
-            if (Math.abs(scrollHImpulse) < 2) { scrollHImpulse = 0; clearInterval(decay); }
+            if (Math.abs(scrollHImpulse) < 2) {
+              scrollHImpulse = 0;
+              clearInterval(scrollHDecayTimer);
+              scrollHDecayTimer = null;
+            }
             updateScrollGauge();
           }, 50);
-});
+};
+scrollBarH.addEventListener('touchend', finishScrollH);
+scrollBarH.addEventListener('touchcancel', finishScrollH);
 
 // v55 : INERTIE du défilement 2 doigts — un flick « lance » la page : la
-// vitesse lissée du dernier geste (twoFingerVelY, crans/événement ~60 Hz)
-// se décharge par crans répétés qui décélèrent (×0,85 par tick de 50 ms).
-// Le geste le plus fréquent du trackpad était le seul sans élan — les jauges
-// latérales l'ont, le curseur aussi (élan visuel). Annulée par tout nouveau
-// contact (touchstart) ; une déconnexion l'arrête net (garde !connected).
+// vitesse lissée du dernier geste (twoFingerVelY, unités WHEEL_DELTA/événement)
+// se décharge par micro-pas décélérés (×0,86 par tick de 35 ms).
 let scrollInertiaTimer = null;
 function stopScrollInertia() { if (scrollInertiaTimer) { clearInterval(scrollInertiaTimer); scrollInertiaTimer = null; } }
 function startScrollInertia(vel) {
           stopScrollInertia();
-          let v = Math.max(-8, Math.min(8, vel * 1.15));
+          let v = Math.max(-960, Math.min(960, vel * 1.1));
           scrollInertiaTimer = setInterval(() => {
-            v *= 0.85;
-            if (Math.abs(v) < 1 || !connected) { stopScrollInertia(); return; }
-            ws.send('s' + Math.round(v));
-          }, 50);
+            v *= 0.86;
+            const step = Math.round(v);
+            if (Math.abs(step) < 6 || !connected) { stopScrollInertia(); return; }
+            ws.send('f' + step);
+          }, 35);
 }
 
 function updateScrollGauge() {
@@ -2017,9 +2059,19 @@ function toggleKeyboard() {
             void input.offsetWidth;
             input.classList.add('kb-flash');
             adjustToVirtualKeyboard();               // le clavier natif vient de monter — dockage immédiat
-          } else if (navigator.virtualKeyboard) {
-            navigator.virtualKeyboard.overlaysContent = false;   // fermé → le navigateur reprend sa gestion normale
-            document.getElementById('text-input').blur();        // libère le focus : le clavier natif se replie aussi
+          } else {
+            if (navigator.virtualKeyboard) {
+              navigator.virtualKeyboard.overlaysContent = false;   // fermé → le navigateur reprend sa gestion normale
+            }
+            document.getElementById('text-input').blur();        // libère le focus : le clavier natif se replie aussi (iOS/Firefox compris)
+            area.classList.remove('docked');
+            area.style.position = '';
+            area.style.bottom = '';
+            area.style.paddingBottom = '';
+            area.style.left = '';
+            area.style.right = '';
+            area.style.zIndex = '';
+            area.style.boxShadow = '';
           }
 }
 
@@ -2037,12 +2089,13 @@ document.querySelectorAll('.kb-row button').forEach((b) => {
           b.addEventListener('click', act);
 });
 
-// --- Volume : fader horizontal (gauche = baisser, droite = augmenter) ---
+// --- Volume : fader horizontal (normal) ou vertical (media-mode : bas = baisser, haut = monter) ---
 const volBtn = document.getElementById('vol-btn');
 const volFader = document.getElementById('vol-fader');
 const volKnob = document.getElementById('vol-knob');
 let volActive = false;
 let volLastX = 0;
+let volLastY = 0;
 let volImpulse = 0;
 let volAccum = 0;
 let volChanged = false;   // le doigt a-t-il ajusté le volume pendant ce contact ?
@@ -2050,6 +2103,10 @@ let volMuted = false;     // état "muet" optimiste (géré par RemotePad, sans 
 let volDecayTimer = null;
 let volRepTimer = null;    // v38 : auto-répétition quand le doigt TIENT une borne de la jauge
 let volRepDir = 0;         // v40 : direction de l'auto-répétition ARMÉE (±1, 0 = aucune)
+
+function isVolVertical() {
+          return document.body.classList.contains('media-mode');
+}
 
 function volStep(dir) {    // v38 : 1 cran de volume, partagé glissé / auto-répétition (démute comme Windows)
           if (connected) ws.send(dir > 0 ? 'v1' : 'v-1');
@@ -2089,32 +2146,57 @@ function placeFader(faderEl, anchorEl) {
           }
 }
 
+function placeVolFader() {
+          if (isVolVertical()) {
+            volFader.classList.add('vertical');
+            const r = volBtn.getBoundingClientRect();
+            const faderW = 34;
+            const left = Math.max(12, Math.min(window.innerWidth - 12 - faderW, r.left + r.width / 2 - faderW / 2));
+            volFader.style.top = '';
+            volFader.style.bottom = (window.innerHeight - r.top + 12) + 'px';
+            volFader.style.left = left + 'px';
+          } else {
+            volFader.classList.remove('vertical');
+            volFader.style.top = '';
+            volFader.style.left = '';
+            placeFader(volFader, volBtn);
+          }
+}
+
 function volKnobUpdate() {
-          volKnob.style.transform = 'translateX(' + (Math.max(-100, Math.min(100, volImpulse)) * 0.7) + 'px)';
+          const offset = Math.max(-100, Math.min(100, volImpulse)) * 0.7;
+          volKnob.style.transform = isVolVertical()
+            ? 'translateY(' + (-offset) + 'px)'
+            : 'translateX(' + offset + 'px)';
 }
 
 volBtn.addEventListener('touchstart', (e) => {
+          e.preventDefault();
           e.stopPropagation();
           volActive = true;
           volLastX = e.touches[0].clientX;
+          volLastY = e.touches[0].clientY;
           volImpulse = 0;
           volAccum = 0;
           volRepClear();   // v38 : au cas où un auto-repeat aurait survécu au contact précédent
           if (volDecayTimer) { clearInterval(volDecayTimer); volDecayTimer = null; }
-          placeFader(volFader, volBtn);
+          placeVolFader();
           volKnobUpdate();
           volFader.classList.add('visible');
           volChanged = false;   // tant que le doigt ne glisse pas, l'appui peut être un "muet"
 }, { passive: false });
 
 volBtn.addEventListener('touchmove', (e) => {
+          e.preventDefault();
           e.stopPropagation();
           if (!volActive) return;
           const x = e.touches[0].clientX;
-          const dx = x - volLastX;
+          const y = e.touches[0].clientY;
+          const delta = isVolVertical() ? (volLastY - y) : (x - volLastX);   // vertical : haut = +, bas = -
           volLastX = x;
-          volImpulse = Math.max(-100, Math.min(100, volImpulse + dx));
-          volAccum += dx;
+          volLastY = y;
+          volImpulse = Math.max(-100, Math.min(100, volImpulse + delta));
+          volAccum += delta;
           let glidedToward = 0;   // v40 : direction du dernier cran GLISSÉ pendant CE touchmove (±1, 0 = aucun)
           while (Math.abs(volAccum) >= 12) {   // 12 px de glissé = 1 cran de volume
             const dir = volAccum > 0 ? 1 : -1;
@@ -2138,9 +2220,10 @@ volBtn.addEventListener('touchmove', (e) => {
           volKnobUpdate();
 }, { passive: false });
 
-volBtn.addEventListener('touchend', () => {
+const finishVolTouch = (allowMuteTap) => {
           volRepClear();   // v38 : stoppe l'auto-répétition des bornes au lever du doigt
-          if (!volChanged && connected) {   // simple appui (pas de glissé) = basculer le muet
+          if (!volActive) return;
+          if (allowMuteTap && !volChanged && connected) {   // simple appui (pas de glissé) = basculer le muet
             ws.send('v0');
             volMuted = !volMuted;
             updateVolIcon();
@@ -2149,6 +2232,7 @@ volBtn.addEventListener('touchend', () => {
             hintOnce('vol', 'Glisser l’ancre = ajuster · appui court = muet');   // v53 : hint JIT — le tap=muet est contre-intuitif, énoncé APRÈS l'action réelle (un brossage ne brûle pas le one-shot)
           }
           volActive = false;
+          if (volDecayTimer) clearInterval(volDecayTimer);
           volDecayTimer = setInterval(() => {
             volImpulse *= 0.8;
             if (Math.abs(volImpulse) < 2) {
@@ -2158,7 +2242,9 @@ volBtn.addEventListener('touchend', () => {
             }
             volKnobUpdate();
           }, 40);
-});
+};
+volBtn.addEventListener('touchend', (e) => { e.preventDefault(); e.stopPropagation(); finishVolTouch(true); }, { passive: false });
+volBtn.addEventListener('touchcancel', () => finishVolTouch(false), { passive: true });
 
 // ============================================================
 // Pictos — SVG inline monochromes, DA homogène : trait 1.7, bouts
